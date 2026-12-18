@@ -1,0 +1,5 @@
+#!/system/bin/sh
+# EnvShield — Vector v2.2 CLI Launcher
+DIR=${0%/*}
+exec /system/bin/app_process -Djava.class.path="$DIR/daemon.apk" /system/bin \
+    --nice-name=VectorCli org.matrix.vector.daemon.Cli "$@"

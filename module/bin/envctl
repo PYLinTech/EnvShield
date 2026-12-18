@@ -1,0 +1,677 @@
+#!/system/bin/sh
+# EnvShield — Unified Zero-Fork-Optimized CLI & Single-Roundtrip WebUI JSON API
+# Usage: envctl [-j] <status|status-json|preset|enable|disable|auto|set|open-vector|open-hma|adb|hma-sync|lkm-patch|teesim-apps|boot-hash|scan-risky-apps|restart-daemons|disable-conflicts|pif-fetch|kill-pi|install-manager|rule-get|rule-set|rule-reset|vector|doctor|logs|clear-logs|reboot|reload-desc>
+
+SCRIPT_DIR=${0%/*}
+MODDIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
+export MODDIR
+
+. "$MODDIR/scripts/core.sh"
+
+JSON_MODE=0
+if [ "${1:-}" = "-j" ]; then
+    JSON_MODE=1
+    shift
+fi
+
+_set_bool() {
+    [ "$2" = 1 ] && eval "$1=true" || eval "$1=false"
+}
+
+_fail() {
+    if [ "$JSON_MODE" = 1 ]; then
+        json_esc _fm "$1"
+        printf '{"ok":false,"message":"%s"}\n' "$_fm"
+    else
+        printf '%s\n' "$1" >&2
+    fi
+    exit 1
+}
+
+_component_key() {
+    case "$1" in
+        zygisk)  printf 'ENABLE_ZYGISK' ;;
+        susfs)   printf 'ENABLE_SUSFS' ;;
+        nohello) printf 'ENABLE_NOHELLO' ;;
+        props)   printf 'ENABLE_PROPS' ;;
+        teesim)  printf 'ENABLE_TEESIM' ;;
+        pif)     printf 'ENABLE_PIF' ;;
+        hma)     printf 'ENABLE_HMA' ;;
+        vector)  printf 'ENABLE_VECTOR' ;;
+        *)       return 1 ;;
+    esac
+}
+
+_detect_preset_var() {
+    if [ "$ENABLE_ZYGISK" = 1 ] && [ "$ENABLE_SUSFS" = auto ] && [ "$ENABLE_NOHELLO" = auto ] && \
+       [ "$ENABLE_PROPS" = 1 ] && [ "$ENABLE_TEESIM" = 1 ] && [ "$ENABLE_PIF" = 1 ] && \
+       [ "$ENABLE_HMA" = 1 ] && [ "$ENABLE_VECTOR" = 1 ]; then
+        eval "$1=full"
+    elif [ "$ENABLE_ZYGISK" = 1 ] && [ "$ENABLE_SUSFS" = auto ] && [ "$ENABLE_NOHELLO" = auto ] && \
+         [ "$ENABLE_PROPS" = 1 ] && [ "$ENABLE_TEESIM" = 1 ] && [ "$ENABLE_PIF" = 1 ] && \
+         [ "$ENABLE_HMA" = 1 ] && [ "$ENABLE_VECTOR" = 0 ]; then
+        eval "$1=stealth"
+    elif [ "$ENABLE_ZYGISK" = 0 ] && [ "$ENABLE_SUSFS" = auto ] && [ "$ENABLE_PROPS" = 1 ] && \
+         [ "$ENABLE_TEESIM" = 1 ] && [ "$ENABLE_PIF" = 0 ] && [ "$ENABLE_HMA" = 0 ] && [ "$ENABLE_VECTOR" = 0 ]; then
+        eval "$1=minimal"
+    else
+        eval "$1=custom"
+    fi
+}
+
+_read_pif_meta() {
+    _pif_configured=0
+    _pif_model=""
+    _pif_patch=""
+    _pif_sp=""
+    _pif_f=""
+    if [ -s "$PIF_DIR/custom.pif.prop" ]; then
+        _pif_f="$PIF_DIR/custom.pif.prop"
+    elif [ -s "$PIF_DIR/pif.prop" ]; then
+        _pif_f="$PIF_DIR/pif.prop"
+    fi
+    [ -n "$_pif_f" ] || return 0
+    _pif_configured=1
+    while IFS= read -r _pl || [ -n "$_pl" ]; do
+        _pl=${_pl%"$_CR"}
+        case "$_pl" in
+            MODEL=*)          _pif_model=${_pl#MODEL=} ;;
+            SECURITY_PATCH=*) _pif_patch=${_pl#SECURITY_PATCH=} ;;
+            spoofProvider=*)
+                _pif_sp=${_pl#spoofProvider=}
+                _pif_sp=${_pif_sp%%#*}
+                _pif_sp=${_pif_sp%%[[:space:]]*} ;;
+        esac
+    done < "$_pif_f"
+}
+
+_read_teesim_apps() {
+    _ts_apps_json="[]"
+    _cf="$TEESIM_DIR/config.json"
+    [ -s "$_cf" ] || _cf="$MODDIR/plugins/teesim/config.default.json"
+    [ -r "$_cf" ] || return 0
+    _in_apps=0
+    _arr=""
+    while IFS= read -r _al || [ -n "$_al" ]; do
+        _al=${_al%"$_CR"}
+        if [ "$_in_apps" = 0 ]; then
+            case "$_al" in
+                *'"apps"'*':'*)
+                    _al=${_al#*'"apps"'}
+                    _al=${_al#*':'}
+                    _in_apps=1
+                    ;;
+                *) continue ;;
+            esac
+        fi
+        if [ "$_in_apps" = 1 ]; then
+            case "$_al" in
+                *'['*)
+                    _al=${_al#*'['}
+                    _in_apps=2
+                    ;;
+                *) continue ;;
+            esac
+        fi
+        _done=0
+        case "$_al" in
+            *']'*) _al=${_al%%']'*}; _done=1 ;;
+        esac
+        while :; do
+            case "$_al" in
+                *'"'*'"'*)
+                    _al=${_al#*'"'}
+                    _pkg=${_al%%'"'*}
+                    _al=${_al#*'"'}
+                    case "$_pkg" in
+                        ''|*[!A-Za-z0-9._-]*) ;;
+                        *) [ -n "$_arr" ] && _arr="$_arr,\"$_pkg\"" || _arr="\"$_pkg\"" ;;
+                    esac
+                    ;;
+                *) break ;;
+            esac
+        done
+        [ "$_done" = 1 ] && break
+    done < "$_cf"
+    _ts_apps_json="[$_arr]"
+}
+
+_scan_risky_apps() {
+    _risky_json="[]"
+    _risky_list=""
+    _rarr=""
+    _seen=" "
+    for _bf in "$BLACKLIST_FILE" "$DATA_DIR/hma_blacklist.txt"; do
+        [ -r "$_bf" ] || continue
+        while IFS= read -r _rp || [ -n "$_rp" ]; do
+            _rp=${_rp%"$_CR"}
+            _rp=${_rp%%#*}
+            _rp=${_rp#"${_rp%%[! 	]*}"}
+            _rp=${_rp%"${_rp##*[! 	]}"}
+            [ -n "$_rp" ] || continue
+            case "$_seen" in *" $_rp "*) continue ;; esac
+            if [ -d "/data/user/0/$_rp" ]; then
+                _seen="${_seen}${_rp} "
+                [ -n "$_rarr" ] && _rarr="$_rarr,\"$_rp\"" || _rarr="\"$_rp\""
+                [ -n "$_risky_list" ] && _risky_list="${_risky_list}
+$_rp" || _risky_list="$_rp"
+            fi
+        done < "$_bf"
+    done
+    _risky_json="[$_rarr]"
+}
+
+# Zero-fork HMA-OSS system_server injection probe (sets _hma_run and _hma_wm)
+_hma_probe_status() {
+    _hma_run=0
+    _hma_wm=0
+    [ "$ENABLE_HMA" = 1 ] && [ "$ENABLE_ZYGISK" = 1 ] || return 0
+    for _sf in "$HMA_MISC_DIR"/hide_my_applist_*/status.json; do
+        if [ -s "$_sf" ]; then
+            _sraw=""
+            while IFS= read -r _sl || [ -n "$_sl" ]; do
+                _sraw="${_sraw}${_sl}"
+            done < "$_sf"
+            case "$_sraw" in
+                *'"workMode"'*)
+                    _sw=${_sraw#*'"workMode"'}
+                    _sw=${_sw#*:}
+                    _sw=${_sw#"${_sw%%[! 	]*}"}
+                    case "$_sw" in
+                        3*) _hma_wm=3; _hma_run=1; return 0 ;;
+                        2*) _hma_wm=2; _hma_run=0; return 0 ;;
+                        0*) _hma_wm=0; _hma_run=0; return 0 ;;
+                        [1-9]*) _hma_wm=1; _hma_run=1; return 0 ;;
+                    esac ;;
+            esac
+        fi
+    done
+    return 0
+}
+
+_probe_runtime() {
+    _p_fast=${1:-0}
+    _zt="off"
+    _zmods_json="[]"
+    zygisk_state_read _zt _zmods_json
+    _read_pif_meta
+    _read_teesim_apps
+
+    _sus_active=0
+    _sus_ver=""
+    if [ -f "$DATA_DIR/.susfs_active" ]; then
+        _sus_active=1
+        read_val _sus_ver "$DATA_DIR/.susfs_active" || true
+    fi
+
+    _nh_eff=0
+    if [ "$ENABLE_ZYGISK" = 1 ] && [ ! -f "$MODDIR/plugins/nohello/disable" ] && [ "$ENABLE_NOHELLO" != 0 ]; then
+        if [ "$ENABLE_NOHELLO" = 1 ] || [ "$_sus_active" = 0 ]; then
+            _nh_eff=1
+        fi
+    fi
+
+    _ts_kb=0;   [ -s "$TEESIM_DIR/keybox.xml" ] && _ts_kb=1
+    _ts_cfg=0;  [ -s "$TEESIM_DIR/config.json" ] && _ts_cfg=1
+    _bh_set=0;  { [ -s "$DATA_DIR/boot_hash.txt" ] || [ -s /data/adb/VerifiedBootHash/VerifiedBootHash.txt ]; } && _bh_set=1
+    _hma_mgr=0; [ -d /data/user/0/org.frknkrc44.hma_oss ] && _hma_mgr=1
+    _hma_mode="none"; read_val _hma_mode "$DATA_DIR/.hma_mode" || _hma_mode="none"
+    _hma_scnt=0; read_int _hma_scnt "$DATA_DIR/.hma_scope_cnt" || _hma_scnt=0
+    _vec_mgr=0; [ -d /data/user/0/org.matrix.vector.manager ] && _vec_mgr=1
+    _reboot=0;  [ -f "$DATA_DIR/.reboot_pending" ] && _reboot=1
+
+    if [ "$_p_fast" = 0 ]; then
+        _ts_run=0
+        if [ "$ENABLE_TEESIM" = 1 ]; then
+            if pid_cmdline_has "$DATA_DIR/teesim.pid" "teesim" || \
+               pgrep -f "^teesim" >/dev/null 2>&1 || pgrep -f "^/system/bin/app_process.*org\.matrix\.teesim\.App" >/dev/null 2>&1; then
+                _ts_run=1
+            fi
+        fi
+        _hma_probe_status
+        _vec_run=0
+        if [ "$ENABLE_VECTOR" = 1 ] && [ "$ENABLE_ZYGISK" = 1 ]; then
+            if pid_cmdline_has "$DATA_DIR/vector.pid" "vectord" || \
+               pgrep -f "^vectord" >/dev/null 2>&1 || pgrep -f "^/system/bin/app_process.*VectorDaemon" >/dev/null 2>&1; then
+                _vec_run=1
+            fi
+        fi
+        _scan_risky_apps
+    fi
+    return 0
+}
+
+_read_sys_zero_fork() {
+    _kern=""
+    read_val _kern /proc/sys/kernel/osrelease || _kern=$(uname -r 2>/dev/null || echo unknown)
+
+    _sel=""
+    _enf=""
+    if read_val _enf /sys/fs/selinux/enforce; then
+        case "$_enf" in
+            1) _sel="Enforcing" ;;
+            0) _sel="Permissive" ;;
+            *) _sel=$(getenforce 2>/dev/null || echo unknown) ;;
+        esac
+    else
+        _sel=$(getenforce 2>/dev/null || echo unknown)
+    fi
+}
+
+_collect_doctor() {
+    _conf_arr=""
+    _warn_arr=""
+    _info_arr=""
+    _warn_cnt=0
+    _warn_lines=""
+    _info_lines=""
+    _push_doc() {
+        json_esc _pv "$2"
+        eval "[ -n \"\$$1\" ] && $1=\"\$$1,\\\"\$_pv\\\"\" || $1=\"\\\"\$_pv\\\"\""
+    }
+    _add_warn() {
+        _warn_cnt=$((_warn_cnt + 1))
+        _push_doc _warn_arr "$1"
+        _warn_lines="${_warn_lines}[WARN] $1
+"
+    }
+    _add_info() {
+        _push_doc _info_arr "$1"
+        _info_lines="${_info_lines}[INFO] $1
+"
+    }
+
+    conflict_scan_active
+    for _cid in $_CONFLICT_ACTIVE_IDS; do
+        conflict_classify "$_cid" || continue
+        conflict_format_label "$_cid"
+        eval "_doc_cur=\$$_cc_key"
+        if [ "$_cc_mode" = "take_over" ]; then
+            if [ "$ENABLE_ZYGISK" = 1 ]; then
+                _push_doc _conf_arr "$_cid"
+                _add_warn "外部 Zygisk 模块 ${_cc_label} 与内置 ${_cc_comp} 冲突"
+            else
+                _add_info "已沿用外部 Zygisk 模块 ${_cc_label}（内置 ${_cc_comp} 已关闭）"
+            fi
+        else
+            if [ "$_doc_cur" != "0" ]; then
+                _push_doc _conf_arr "$_cid"
+                _add_warn "外部模块 ${_cc_label} 与内置 ${_cc_comp} 同时启用"
+            else
+                _add_info "已保留外部模块 ${_cc_label}（内置 ${_cc_comp} 已关闭）"
+            fi
+        fi
+    done
+    if [ "$ENABLE_ZYGISK" != 1 ]; then
+        if [ "$ENABLE_PIF" = 1 ] || [ "$ENABLE_HMA" = 1 ] || [ "$ENABLE_VECTOR" = 1 ]; then
+            _add_warn "ReZygisk 已停用，内置 Zygisk 插件（PIF/HMA/Vector/NoHello）不会加载"
+        fi
+    elif [ ! -r "$ZYGISK_TMP/state.json" ]; then
+        _add_warn "未检测到 Zygisk 状态文件，若刚安装请重启设备"
+    elif [ "$_p_fast" = 0 ] && [ "$ENABLE_HMA" = 1 ]; then
+        if [ "$_hma_wm" = 2 ]; then
+            _add_warn "HMA-OSS 检测到冲突隐藏模块，已自动跳过注入"
+        elif [ "$_hma_run" != 1 ]; then
+            _add_warn "HMA-OSS 尚未注入 system_server，请重启设备后复测"
+        fi
+    fi
+    [ "$ENABLE_TEESIM" = 1 ] && [ "$_ts_kb" = 0 ] && _add_info "未放置 /data/adb/teesim/keybox.xml，当前使用软件回退密钥"
+    [ "$ENABLE_PIF" = 1 ] && [ "$_pif_configured" = 0 ] && [ "$AUTO_PIF_FETCH" != 1 ] && _add_info "尚未拉取 Play Integrity 指纹，可在「配置」一键更新"
+    [ "$ENABLE_HMA" = 1 ] && [ "$AUTO_HMA_CONFIG" != 1 ] && [ "$_hma_mgr" = 0 ] && _add_info "HMA-OSS 管理应用未安装，可在「配置」一键安装"
+    return 0
+}
+
+_emit_status_json() {
+    _fast=${1:-0}
+    _probe_runtime "$_fast"
+    command -v lkm_probe_status >/dev/null 2>&1 || . "$MODDIR/scripts/lkm.sh"
+    lkm_probe_status
+    _detect_preset_var _preset
+    _collect_doctor
+
+    _set_bool _b_reboot  "$_reboot"
+    _set_bool _b_sus     "$_sus_active"
+    _set_bool _b_nh      "$_nh_eff"
+    _set_bool _b_bh      "$_bh_set"
+    _set_bool _b_ts_kb   "$_ts_kb"
+    _set_bool _b_ts_cfg  "$_ts_cfg"
+    _set_bool _b_pif     "$_pif_configured"
+    _set_bool _b_hma_mgr "$_hma_mgr"
+    _set_bool _b_vec_mgr "$_vec_mgr"
+    _set_bool _b_lk_el   "$_lkm_eligible"
+    _set_bool _b_lk_res  "$_lkm_can_restore"
+    _set_bool _b_lk_sup  "$_lkm_supported"
+    _set_bool _b_lk_en   "$_lkm_enabled"
+    _set_bool _b_lk_hk   "$_lkm_hook"
+
+    json_esc _e_urel "$SUSFS_UNAME_RELEASE"
+    json_esc _e_uver "$SUSFS_UNAME_VERSION"
+    json_esc _e_sver "$_sus_ver"
+    json_esc _e_pmod "$_pif_model"
+    json_esc _e_ppat "$_pif_patch"
+    json_esc _e_psp  "$_pif_sp"
+    json_esc _e_hmode "$_hma_mode"
+    json_esc _e_lk_kmi "$_lkm_kmi"
+    json_esc _e_lk_part "$_lkm_part"
+    json_esc _e_lk_tag "$_lkm_tag"
+    json_esc _e_lk_rsn "$_lkm_reason"
+
+    _lkm_json=$(printf '{"eligible":%s,"can_restore":%s,"supported":%s,"enabled":%s,"hook_active":%s,"hidden_count":%s,"kmi":"%s","partition":"%s","base_tag":"%s","reason":"%s"}' \
+        "$_b_lk_el" "$_b_lk_res" "$_b_lk_sup" "$_b_lk_en" "$_b_lk_hk" "${_lkm_hidden_cnt:-0}" \
+        "$_e_lk_kmi" "$_e_lk_part" "$_e_lk_tag" "$_e_lk_rsn")
+
+    if [ "$_fast" = 1 ]; then
+        printf '{"fast":true,"preset":"%s","system":{"reboot_pending":%s},"config":{"ENABLE_ZYGISK":"%s","ENABLE_SUSFS":"%s","ENABLE_NOHELLO":"%s","ENABLE_PROPS":"%s","ENABLE_TEESIM":"%s","ENABLE_PIF":"%s","ENABLE_HMA":"%s","ENABLE_VECTOR":"%s","AUTO_HMA_CONFIG":"%s","AUTO_PIF_FETCH":"%s","AUTO_TEESIM_SCOPE":"%s","ENABLE_LKM_UID_HIDE":"%s","SUSFS_HIDE_MOUNTS":"%s","SUSFS_TRY_UMOUNT":"%s","SUSFS_HIDE_LOOPS":"%s","SUSFS_AVC_SPOOF":"%s","SUSFS_SPOOF_CMDLINE":"%s","SUSFS_SPOOF_UNAME":"%s","SUSFS_UNAME_RELEASE":"%s","SUSFS_UNAME_VERSION":"%s","PROPS_DEL_VERITY_ERR":"%s","PROPS_HIDE_SELINUX_PERMISSIVE":"%s"},"runtime":{"zygisk_state":"%s","zygisk_modules":%s,"susfs_active":%s,"susfs_version":"%s","nohello_effective":%s,"boot_hash_set":%s,"teesim_keybox":%s,"teesim_config":%s,"teesim_apps":%s,"pif_configured":%s,"pif_model":"%s","pif_patch":"%s","pif_spoof_provider":"%s","hma_manager_installed":%s,"hma_mode":"%s","hma_scope_count":%s,"vector_manager_installed":%s,"lkm_patch":%s},"doctor":{"conflicts":[%s],"warnings":[%s],"infos":[%s]}}' \
+            "$_preset" "$_b_reboot" \
+            "$ENABLE_ZYGISK" "$ENABLE_SUSFS" "$ENABLE_NOHELLO" "$ENABLE_PROPS" \
+            "$ENABLE_TEESIM" "$ENABLE_PIF" "$ENABLE_HMA" "$ENABLE_VECTOR" \
+            "$AUTO_HMA_CONFIG" "$AUTO_PIF_FETCH" "$AUTO_TEESIM_SCOPE" "$ENABLE_LKM_UID_HIDE" \
+            "$SUSFS_HIDE_MOUNTS" "$SUSFS_TRY_UMOUNT" "$SUSFS_HIDE_LOOPS" "$SUSFS_AVC_SPOOF" \
+            "$SUSFS_SPOOF_CMDLINE" "$SUSFS_SPOOF_UNAME" "$_e_urel" "$_e_uver" \
+            "$PROPS_DEL_VERITY_ERR" "$PROPS_HIDE_SELINUX_PERMISSIVE" \
+            "$_zt" "$_zmods_json" "$_b_sus" "$_e_sver" "$_b_nh" "$_b_bh" \
+            "$_b_ts_kb" "$_b_ts_cfg" "$_ts_apps_json" \
+            "$_b_pif" "$_e_pmod" "$_e_ppat" "$_e_psp" \
+            "$_b_hma_mgr" "$_e_hmode" "${_hma_scnt:-0}" "$_b_vec_mgr" "$_lkm_json" \
+            "$_conf_arr" "$_warn_arr" "$_info_arr"
+        return 0
+    fi
+
+    _mod_ver="unknown"
+    if [ -r "$MODDIR/module.prop" ]; then
+        while IFS= read -r _ml || [ -n "$_ml" ]; do
+            case "$_ml" in version=*) _mod_ver=${_ml#version=}; _mod_ver=${_mod_ver%"$_CR"}; break ;; esac
+        done < "$MODDIR/module.prop"
+    fi
+    _read_sys_zero_fork
+    probe_sys_props
+
+    _set_bool _b_ts_run  "$_ts_run"
+    _set_bool _b_hma_run "$_hma_run"
+    _set_bool _b_vec_run "$_vec_run"
+    json_esc _e_mid  "$MODID"
+    json_esc _e_mver "$_mod_ver"
+    json_esc _e_kern "$_kern"
+    json_esc _e_sel  "$_sel"
+    json_esc _e_vb   "$_prop_vb_state"
+    json_esc _e_vbl  "$_prop_vb_lock"
+
+    printf '{"fast":false,"preset":"%s","module":{"id":"%s","version":"%s"},"system":{"kernel":"%s","selinux":"%s","vb_state":"%s","vb_lock":"%s","adb_mode":"%s","reboot_pending":%s},"config":{"ENABLE_ZYGISK":"%s","ENABLE_SUSFS":"%s","ENABLE_NOHELLO":"%s","ENABLE_PROPS":"%s","ENABLE_TEESIM":"%s","ENABLE_PIF":"%s","ENABLE_HMA":"%s","ENABLE_VECTOR":"%s","AUTO_HMA_CONFIG":"%s","AUTO_PIF_FETCH":"%s","AUTO_TEESIM_SCOPE":"%s","ENABLE_LKM_UID_HIDE":"%s","SUSFS_HIDE_MOUNTS":"%s","SUSFS_TRY_UMOUNT":"%s","SUSFS_HIDE_LOOPS":"%s","SUSFS_AVC_SPOOF":"%s","SUSFS_SPOOF_CMDLINE":"%s","SUSFS_SPOOF_UNAME":"%s","SUSFS_UNAME_RELEASE":"%s","SUSFS_UNAME_VERSION":"%s","PROPS_DEL_VERITY_ERR":"%s","PROPS_HIDE_SELINUX_PERMISSIVE":"%s"},"runtime":{"zygisk_state":"%s","zygisk_modules":%s,"susfs_active":%s,"susfs_version":"%s","nohello_effective":%s,"boot_hash_set":%s,"teesim_running":%s,"teesim_keybox":%s,"teesim_config":%s,"teesim_apps":%s,"pif_configured":%s,"pif_model":"%s","pif_patch":"%s","pif_spoof_provider":"%s","hma_running":%s,"hma_manager_installed":%s,"hma_mode":"%s","hma_scope_count":%s,"risky_apps":%s,"vector_running":%s,"vector_manager_installed":%s,"lkm_patch":%s},"doctor":{"conflicts":[%s],"warnings":[%s],"infos":[%s]}}' \
+        "$_preset" "$_e_mid" "$_e_mver" \
+        "$_e_kern" "$_e_sel" "$_e_vb" "$_e_vbl" "$_prop_adb_mode" "$_b_reboot" \
+        "$ENABLE_ZYGISK" "$ENABLE_SUSFS" "$ENABLE_NOHELLO" "$ENABLE_PROPS" \
+        "$ENABLE_TEESIM" "$ENABLE_PIF" "$ENABLE_HMA" "$ENABLE_VECTOR" \
+        "$AUTO_HMA_CONFIG" "$AUTO_PIF_FETCH" "$AUTO_TEESIM_SCOPE" "$ENABLE_LKM_UID_HIDE" \
+        "$SUSFS_HIDE_MOUNTS" "$SUSFS_TRY_UMOUNT" "$SUSFS_HIDE_LOOPS" "$SUSFS_AVC_SPOOF" \
+        "$SUSFS_SPOOF_CMDLINE" "$SUSFS_SPOOF_UNAME" "$_e_urel" "$_e_uver" \
+        "$PROPS_DEL_VERITY_ERR" "$PROPS_HIDE_SELINUX_PERMISSIVE" \
+        "$_zt" "$_zmods_json" "$_b_sus" "$_e_sver" "$_b_nh" "$_b_bh" \
+        "$_b_ts_run" "$_b_ts_kb" "$_b_ts_cfg" "$_ts_apps_json" \
+        "$_b_pif" "$_e_pmod" "$_e_ppat" "$_e_psp" \
+        "$_b_hma_run" "$_b_hma_mgr" "$_e_hmode" "${_hma_scnt:-0}" "$_risky_json" "$_b_vec_run" "$_b_vec_mgr" "$_lkm_json" \
+        "$_conf_arr" "$_warn_arr" "$_info_arr"
+}
+
+_ok_reply() {
+    _msg=$1
+    _mode=${2:-none}
+    if [ "$JSON_MODE" = 1 ]; then
+        json_esc _om "$_msg"
+        if [ "$_mode" = "fast" ]; then
+            printf '{"ok":true,"message":"%s","state":' "$_om"
+            _emit_status_json 1
+            printf '}\n'
+        elif [ "$_mode" = "full" ]; then
+            printf '{"ok":true,"message":"%s","state":' "$_om"
+            _emit_status_json 0
+            printf '}\n'
+        else
+            printf '{"ok":true,"message":"%s"}\n' "$_om"
+        fi
+    else
+        printf '%s\n' "$_msg"
+    fi
+}
+
+cmd_preset() {
+    . "$MODDIR/scripts/plugins.sh"
+    case "$1" in
+        full)
+            cfg_set ENABLE_ZYGISK 1 ENABLE_SUSFS auto ENABLE_NOHELLO auto ENABLE_PROPS 1 \
+                    ENABLE_TEESIM 1 ENABLE_PIF 1 ENABLE_HMA 1 ENABLE_VECTOR 1 || _fail "切换方案失败"
+            _pmsg="已切换至全功能方案（含 Vector）" ;;
+        stealth)
+            cfg_set ENABLE_ZYGISK 1 ENABLE_SUSFS auto ENABLE_NOHELLO auto ENABLE_PROPS 1 \
+                    ENABLE_TEESIM 1 ENABLE_PIF 1 ENABLE_HMA 1 ENABLE_VECTOR 0 || _fail "切换方案失败"
+            _pmsg="已切换至极限隐蔽方案（已关闭 Vector）" ;;
+        minimal)
+            cfg_set ENABLE_ZYGISK 0 ENABLE_SUSFS auto ENABLE_NOHELLO auto ENABLE_PROPS 1 \
+                    ENABLE_TEESIM 1 ENABLE_PIF 0 ENABLE_HMA 0 ENABLE_VECTOR 0 || _fail "切换方案失败"
+            _pmsg="已切换至仅底层隐藏方案（零 Zygisk 注入）" ;;
+        reset)
+            cfg_set ENABLE_ZYGISK 1 ENABLE_SUSFS auto ENABLE_NOHELLO auto ENABLE_PROPS 1 \
+                    ENABLE_TEESIM 1 ENABLE_PIF 1 ENABLE_HMA 1 ENABLE_VECTOR 1 \
+                    AUTO_HMA_CONFIG 1 AUTO_PIF_FETCH 1 AUTO_TEESIM_SCOPE 1 \
+                    SUSFS_HIDE_MOUNTS 1 SUSFS_TRY_UMOUNT 1 SUSFS_HIDE_LOOPS 1 SUSFS_AVC_SPOOF 1 \
+                    SUSFS_SPOOF_CMDLINE 1 SUSFS_SPOOF_UNAME auto SUSFS_UNAME_RELEASE default SUSFS_UNAME_VERSION default \
+                    PROPS_DEL_VERITY_ERR 1 PROPS_HIDE_SELINUX_PERMISSIVE 1 || _fail "恢复默认失败"
+            _pmsg="已恢复全部默认配置" ;;
+        *) _fail "用法：envctl preset <full|stealth|minimal|reset>" ;;
+    esac
+    cfg_load
+    if [ "$_CFG_CHANGED" = 1 ]; then
+        : > "$DATA_DIR/.reboot_pending" 2>/dev/null || true
+        plugins_sync_flags
+        ksu_update_desc
+        _ok_reply "${_pmsg}，重启设备后生效" fast
+    else
+        _ok_reply "当前已是该方案" fast
+    fi
+}
+
+cmd_toggle() {
+    _val=$1
+    _comp=$2
+    _key=$(_component_key "$_comp") || _fail "未知组件：${_comp}（可选：zygisk|susfs|nohello|props|teesim|pif|hma|vector）"
+    if [ "$_val" = "auto" ] && [ "$_comp" != "susfs" ] && [ "$_comp" != "nohello" ]; then
+        _fail "仅 susfs 与 nohello 支持 auto 模式"
+    fi
+    . "$MODDIR/scripts/plugins.sh"
+    cfg_set "$_key" "$_val" || _fail "设置失败：${_key}=${_val}"
+    cfg_load
+    if [ "$_CFG_CHANGED" = 1 ]; then
+        : > "$DATA_DIR/.reboot_pending" 2>/dev/null || true
+        plugins_sync_flags
+        ksu_update_desc
+        _ok_reply "已设置 ${_key}=${_val}（重启设备生效）" fast
+    else
+        _ok_reply "当前已是该模式" fast
+    fi
+}
+
+cmd_set() {
+    if [ "$#" -lt 2 ] || [ $(( $# % 2 )) -ne 0 ]; then
+        _fail "用法：envctl set <配置键> <配置值> [配置键2 配置值2 ...]"
+    fi
+    . "$MODDIR/scripts/plugins.sh"
+    cfg_set "$@" || _fail "存在非法配置键或配置值（参见 ${CFG_FILE}）"
+    cfg_load
+    if [ "$_CFG_CHANGED" = 1 ]; then
+        _need_reboot=0
+        _idx=1
+        for _arg in "$@"; do
+            if [ $((_idx & 1)) -eq 1 ]; then
+                case "$_arg" in
+                    AUTO_HMA_CONFIG|AUTO_PIF_FETCH|AUTO_TEESIM_SCOPE|ENABLE_LKM_UID_HIDE) ;;
+                    *) _need_reboot=1 ;;
+                esac
+            fi
+            _idx=$((_idx + 1))
+        done
+        plugins_sync_flags
+        _hma_reloaded=0
+        _uid_toggled=0
+        case " $* " in
+            *" AUTO_HMA_CONFIG "*|*" ENABLE_HMA "*|*" ENABLE_ZYGISK "*)
+                . "$MODDIR/scripts/auto.sh"
+                auto_hma_sync || true
+                _hma_probe_status
+                [ "$_hma_run" = 1 ] && _hma_reloaded=1 ;;
+        esac
+        case " $* " in
+            *" ENABLE_LKM_UID_HIDE "*)
+                . "$MODDIR/scripts/auto.sh"
+                auto_uid_hide_sync || true
+                _uid_toggled=1 ;;
+        esac
+        ksu_update_desc
+        if [ "$_need_reboot" = 1 ]; then
+            : > "$DATA_DIR/.reboot_pending" 2>/dev/null || true
+            _ok_reply "配置已保存（重启设备后生效）" fast
+        elif [ "$_uid_toggled" = 1 ]; then
+            _ok_reply "内核 UID 隐藏开关已实时生效" fast
+        elif [ "$_hma_reloaded" = 1 ]; then
+            _ok_reply "配置已保存，HMA 规则已热重载生效" fast
+        else
+            _ok_reply "配置已保存" fast
+        fi
+    else
+        _ok_reply "配置无变化" fast
+    fi
+}
+
+cmd_open_vector() {
+    cfg_load
+    [ "$ENABLE_ZYGISK" = 1 ] || _fail "请先启用 ReZygisk 并重启设备"
+    [ "$ENABLE_VECTOR" = 1 ] || _fail "Vector (LSPosed) 当前已停用，请先启用并重启设备"
+    if [ -d /data/user/0/org.matrix.vector.manager ]; then
+        am start -n org.matrix.vector.manager/.ui.MainActivity >/dev/null 2>&1 || _fail "启动 Vector 独立管理端失败"
+        _ok_reply "正在打开 Vector 管理器" none
+    else
+        pid_cmdline_has "$DATA_DIR/vector.pid" "vectord" || pgrep -f "^vectord" >/dev/null 2>&1 || _fail "Vector 守护未运行，请重启设备或点击重载守护"
+        am start -c org.matrix.vector.manager.LAUNCH_MANAGER com.android.shell/.BugreportWarningActivity >/dev/null 2>&1 || _fail "拉起 Vector 寄生管理器失败，可尝试安装独立管理端"
+        _ok_reply "正在打开 Vector（寄生模式）" none
+    fi
+}
+
+cmd_open_hma() {
+    [ -d /data/user/0/org.frknkrc44.hma_oss ] || _fail "HMA-OSS 管理应用尚未安装，请先点击安装"
+    am start -n org.frknkrc44.hma_oss/.ui.activity.MainActivity >/dev/null 2>&1 || _fail "启动 HMA-OSS 失败"
+    _ok_reply "正在打开 HMA-OSS" none
+}
+
+cmd_adb() {
+    _target=$1
+    command -v settings >/dev/null 2>&1 || _fail "当前环境缺少 settings 命令"
+    case "$_target" in
+        off)
+            settings put global adb_enabled 0 >/dev/null 2>&1 || _fail "关闭 USB 调试失败"
+            settings put global adb_wifi_enabled 0 >/dev/null 2>&1 || true
+            _amsg="已关闭 ADB 调试" ;;
+        usb)
+            settings put global development_settings_enabled 1 >/dev/null 2>&1 || true
+            settings put global adb_wifi_enabled 0 >/dev/null 2>&1 || true
+            settings put global adb_enabled 1 >/dev/null 2>&1 || _fail "开启 USB 调试失败"
+            _amsg="已开启 ADB（USB 调试）" ;;
+        wifi)
+            settings put global development_settings_enabled 1 >/dev/null 2>&1 || true
+            settings put global adb_enabled 1 >/dev/null 2>&1 || _fail "开启 USB 调试失败"
+            settings put global adb_wifi_enabled 1 >/dev/null 2>&1 || _fail "开启无线调试失败"
+            _amsg="已开启 ADB 与无线调试" ;;
+        *)
+            _fail "用法：envctl adb <off|usb|wifi>" ;;
+    esac
+    sleep 0.4
+    if [ "$_target" = "wifi" ] && [ "$(adb_probe_mode)" != "wifi" ]; then
+        _amsg="已开启 USB 调试（无线调试需连接 Wi-Fi 后生效）"
+    fi
+    cfg_load
+    _ok_reply "$_amsg" full
+}
+
+cmd_logs() {
+    _n=${1:-100}
+    _tag=${2:-ALL}
+    case "$_n" in ''|*[!0-9]*) _n=100 ;; esac
+    _out=""
+    if [ -r "$LOG_FILE" ]; then
+        if [ "$_tag" = "ALL" ]; then
+            _out=$(tail -n "$_n" "$LOG_FILE" 2>/dev/null)
+        else
+            case "$_tag" in
+                ''|*[!A-Z]*) _stag=$(printf '%s' "$_tag" | tr -cd 'A-Z') ;;
+                *)           _stag=$_tag ;;
+            esac
+            _out=$(grep "\[$_stag\]" "$LOG_FILE" 2>/dev/null | tail -n "$_n")
+        fi
+    fi
+    [ -n "$_out" ] || _out="（暂无日志）"
+    if [ "$JSON_MODE" = 1 ]; then
+        json_esc _lg_out "$_out"
+        printf '{"ok":true,"log":"%s"}\n' "$_lg_out"
+    else
+        printf '%s\n' "$_out"
+    fi
+}
+
+CMD=${1:-status}
+shift 2>/dev/null || true
+
+case "$CMD" in
+    status-json)
+        cfg_load
+        _f=0; [ "${1:-}" = "fast" ] && _f=1
+        _emit_status_json "$_f"
+        printf '\n' ;;
+    preset)            cmd_preset "${1:-}" ;;
+    enable)            cmd_toggle 1 "${1:-}" ;;
+    disable)           cmd_toggle 0 "${1:-}" ;;
+    auto)              cmd_toggle auto "${1:-}" ;;
+    set)               cmd_set "$@" ;;
+    open-vector)       cmd_open_vector ;;
+    open-hma)          cmd_open_hma ;;
+    adb)               cmd_adb "${1:-}" ;;
+    logs)              cmd_logs "${1:-}" "${2:-}" ;;
+    clear-logs)
+        : > "$LOG_FILE" 2>/dev/null || true
+        _ok_reply "日志已清空" none ;;
+    reboot)
+        _ok_reply "正在重启设备…" none
+        ( sleep 0.5; svc power reboot || reboot ) </dev/null >/dev/null 2>&1 & ;;
+    reload-desc)       ksu_update_desc ;;
+    vector)            exec sh "$MODDIR/plugins/vector/cli" "$@" ;;
+    pif-fetch)
+        cfg_load
+        . "$MODDIR/scripts/pif.sh"
+        if [ "$JSON_MODE" = 1 ]; then
+            _pf_err=$(pif_fetch "$@" 2>&1 >/dev/null) || _fail "${_pf_err:-指纹拉取失败，请检查网络连接}"
+            cfg_load
+            ksu_update_desc
+            _ok_reply "已拉取最新 Pixel Canary 指纹并重启 GMS" full
+        else
+            pif_fetch "$@" && ksu_update_desc
+        fi ;;
+    kill-pi)
+        . "$MODDIR/scripts/pif.sh"
+        pif_kill_pi
+        _ok_reply "已重启 GMS DroidGuard 与 Play 商店进程" none ;;
+    status|hma-sync|lkm-patch|teesim-apps|boot-hash|scan-risky-apps|rule-get|rule-set|rule-reset|restart-daemons|disable-conflicts|install-manager|doctor)
+        . "$MODDIR/scripts/admin.sh"
+        case "$CMD" in
+            status)            cmd_status "${1:-}" ;;
+            hma-sync)          cmd_hma_sync "${1:-}" ;;
+            lkm-patch)         command -v lkm_probe_status >/dev/null 2>&1 || . "$MODDIR/scripts/lkm.sh"; cmd_lkm_patch "${1:-}" "${2:-}" ;;
+            teesim-apps)       cmd_teesim_apps "${1:-}" "${2:-}" ;;
+            boot-hash)         cmd_boot_hash "${1:-}" ;;
+            scan-risky-apps)   cmd_scan_risky_apps ;;
+            rule-get)          cmd_rule_get "${1:-}" ;;
+            rule-set)          cmd_rule_set "${1:-}" "${2:-}" ;;
+            rule-reset)        cmd_rule_reset "${1:-}" ;;
+            restart-daemons)   cmd_restart_daemons ;;
+            disable-conflicts) cmd_disable_conflicts ;;
+            install-manager)   cmd_install_manager "${1:-}" ;;
+            doctor)            cmd_doctor ;;
+        esac ;;
+    *)
+        _fail "用法: envctl [-j] <status|status-json|preset|enable|disable|auto|set|open-vector|open-hma|adb|hma-sync|lkm-patch|teesim-apps|boot-hash|scan-risky-apps|restart-daemons|disable-conflicts|pif-fetch|kill-pi|install-manager|rule-get|rule-set|rule-reset|vector|doctor|logs|clear-logs|reboot|reload-desc>" ;;
+esac

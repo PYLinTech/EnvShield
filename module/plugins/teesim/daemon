@@ -1,0 +1,54 @@
+#!/system/bin/sh
+# EnvShield — TEESimulator v4.0 Daemon & Standalone Supervisor
+# Direct mode   : daemon <TEESIM_PLUGIN_DIR>
+# Supervise mode: daemon --supervise <MODDIR> <DATA_DIR>
+umask 022
+
+if [ "${1:-}" = "--supervise" ]; then
+    _moddir=$2
+    _datadir=$3
+    _teedir="$_moddir/plugins/teesim"
+    _log="$_datadir/envshield.log"
+    _cpid=""
+
+    trap '[ -n "$_cpid" ] && kill "$_cpid" 2>/dev/null || true; pkill -f "^logcat.*TEESimulator" >/dev/null 2>&1 || true; rm -f "$_datadir/teesim.pid"; exit 0' TERM INT HUP
+
+    _delay=2
+    _fails=0
+    while [ ! -f "$_moddir/disable" ] && [ ! -f "$_moddir/remove" ]; do
+        _t0=$(date +%s 2>/dev/null || echo 0)
+        /system/bin/app_process -Djava.class.path="$_teedir/classes.dex" "$_teedir" \
+            --nice-name=teesim org.matrix.teesim.App "$_teedir" </dev/null >/dev/null 2>&1 &
+        _cpid=$!
+        printf '%d\n' "$_cpid" > "$_datadir/teesim.pid"
+        wait "$_cpid"
+        _cpid=""
+        rm -f "$_datadir/teesim.pid"
+        pkill -f "^logcat.*TEESimulator" >/dev/null 2>&1 || true
+
+        [ -f "$_moddir/disable" ] || [ -f "$_moddir/remove" ] && break
+        _t1=$(date +%s 2>/dev/null || echo 0)
+        if [ $((_t1 - _t0)) -ge 30 ]; then
+            _delay=2
+            _fails=0
+        else
+            _fails=$((_fails + 1))
+            if [ "$_fails" -ge 12 ]; then
+                printf '%s [TEESIM] crash loop detected (%dx), halting supervisor\n' \
+                    "$(date '+%m-%d %H:%M:%S')" "$_fails" >> "$_log" 2>/dev/null || true
+                break
+            fi
+            case "$_delay" in
+                2)  _delay=5 ;;
+                5)  _delay=15 ;;
+                *)  _delay=30 ;;
+            esac
+        fi
+        sleep "$_delay"
+    done
+    exit 0
+fi
+
+MODDIR=$1
+exec /system/bin/app_process -Djava.class.path="$MODDIR/classes.dex" "$MODDIR" \
+    --nice-name=teesim org.matrix.teesim.App "$MODDIR"

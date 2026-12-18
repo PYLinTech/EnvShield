@@ -1,0 +1,227 @@
+diff --git a/src/plti.c b/src/plti.c
+index c397aba..c2a1f6e 100644
+--- a/src/plti.c
++++ b/src/plti.c
+@@ -254,6 +254,9 @@ static bool plti_internal_set_got_entry(struct elf_info *info, uintptr_t got_add
+ 
+     memmove((void *)vma_start, backup_addr, vma_len);
+ 
++    if (mprotect((void *)vma_start, vma_len, restore_prot) == -1)
++      goto fail_stash;
++
+     struct stashed_vma *new_stashed = (struct stashed_vma *)realloc(info->stashed_vmas, (info->stashed_vma_count + 1) * sizeof(struct stashed_vma));
+     if (!new_stashed) {
+       LOGE("Failed to allocate memory for stashed VMAs for library: %s", info->path);
+@@ -299,6 +302,61 @@ static bool plti_internal_set_got_entry(struct elf_info *info, uintptr_t got_add
+     return true;
+ }
+ 
++static bool plti_vma_has_active_hooks(const struct plti *ctx, const struct stashed_vma *stash) {
++  uintptr_t vma_end = stash->original_addr + stash->len;
++  for (size_t j = 0; j < ctx->hook_count; j++) {
++    uintptr_t hook_addr = (uintptr_t)ctx->hooks[j].address;
++    if (hook_addr >= stash->original_addr && hook_addr < vma_end) return true;
++  }
++
++  return false;
++}
++
++static bool plti_restore_unused_stashes(struct plti *ctx, struct elf_info *target_info) {
++  for (size_t i = 0; i < target_info->stashed_vma_count; ) {
++    struct stashed_vma *stash = &target_info->stashed_vmas[i];
++
++    /* INFO: A library's VMA is shared across all hooks for that library. We can only
++               restore the VMA if no other hooks are using it. */
++    if (plti_vma_has_active_hooks(ctx, stash)) {
++      i++;
++
++      continue;
++    }
++
++    if (mremap((void *)stash->backup_addr, stash->len, stash->len, MREMAP_FIXED | MREMAP_MAYMOVE, (void *)stash->original_addr) == MAP_FAILED) {
++      LOGE("Failed to restore original VMA for library %s", target_info->path);
++
++      return false;
++    }
++
++    if (i + 1 < target_info->stashed_vma_count)
++      memmove(&target_info->stashed_vmas[i], &target_info->stashed_vmas[i + 1], (target_info->stashed_vma_count - i - 1) * sizeof(struct stashed_vma));
++
++    target_info->stashed_vma_count--;
++    if (target_info->stashed_vma_count == 0) {
++      free(target_info->stashed_vmas);
++      target_info->stashed_vmas = NULL;
++    }
++  }
++
++  return true;
++}
++
++static void plti_drop_hook_at(struct plti *ctx, size_t idx) {
++  free((void *)ctx->hooks[idx].lib_name);
++  free((void *)ctx->hooks[idx].name);
++
++  if (idx + 1 < ctx->hook_count)
++    memmove(&ctx->hooks[idx], &ctx->hooks[idx + 1], (ctx->hook_count - idx - 1) * sizeof(struct plti_hook));
++
++  ctx->hook_count--;
++  if (ctx->hook_count == 0) {
++    free(ctx->hooks);
++    ctx->hooks = NULL;
++  }
++}
++
+ static bool plti_internal_add_hook(struct plti *ctx, const char *lib_name, const char *name, bool by_prefix, void *new_callback, void **backup) {
+   struct elf_info *target_info = NULL;
+   for (size_t i = 0; i < ctx->elf_image_count; i++) {
+@@ -328,6 +386,7 @@ static bool plti_internal_add_hook(struct plti *ctx, const char *lib_name, const
+     return false;
+   }
+ 
++  bool removed_any = false;
+   for (size_t i = 0; i < plt_addr_count; i++) {
+     uintptr_t plt_addr = plt_addrs[i];
+     if (!plt_addr) continue;
+@@ -340,6 +399,33 @@ static bool plti_internal_add_hook(struct plti *ctx, const char *lib_name, const
+       *backup = (void *)original_callback;
+     }
+ 
++    /* INFO: Check if this GOT slot is already tracked. Zygisk modules unhook via
++               plt_hook_register(dev, ino, sym, orig_fn, NULL), which routes here. */
++    size_t existing_idx = ctx->hook_count;
++    for (size_t k = 0; k < ctx->hook_count; k++) {
++      if ((uintptr_t)ctx->hooks[k].address == plt_addr) {
++        existing_idx = k;
++        break;
++      }
++    }
++
++    if (existing_idx < ctx->hook_count) {
++      if (!plti_internal_set_got_entry(target_info, plt_addr, new_callback)) {
++        LOGE("Failed to update GOT entry for PLT hook at 0x%" PRIxPTR, plt_addr);
++
++        free(plt_addrs);
++
++        return false;
++      }
++
++      if ((uintptr_t)new_callback == ctx->hooks[existing_idx].original_value) {
++        plti_drop_hook_at(ctx, existing_idx);
++        removed_any = true;
++      }
++
++      continue;
++    }
++
+     /* INFO: Modify GOT first. If this fails, no metadata is committed. */
+     if (!plti_internal_set_got_entry(target_info, plt_addr, new_callback)) {
+       LOGE("Failed to set GOT entry for PLT hook at 0x%" PRIxPTR, plt_addr);
+@@ -401,11 +487,15 @@ static bool plti_internal_add_hook(struct plti *ctx, const char *lib_name, const
+     }
+ 
+     ctx->hooks[ctx->hook_count].address = (void *)plt_addr;
++    ctx->hooks[ctx->hook_count].original_value = original_callback;
+     ctx->hook_count++;
+   }
+ 
+   free(plt_addrs);
+ 
++  if (removed_any && !plti_restore_unused_stashes(ctx, target_info))
++    return false;
++
+   return true;
+ }
+ 
+@@ -494,6 +584,7 @@ static bool plti_internal_remove_hook(struct plti *ctx, const char *lib_name, co
+         new_hooks[new_hook_idx].lib_name = ctx->hooks[i].lib_name;
+         new_hooks[new_hook_idx].name = ctx->hooks[i].name;
+         new_hooks[new_hook_idx].address = ctx->hooks[i].address;
++        new_hooks[new_hook_idx].original_value = ctx->hooks[i].original_value;
+ 
+         new_hook_idx++;
+       }
+@@ -503,45 +594,10 @@ static bool plti_internal_remove_hook(struct plti *ctx, const char *lib_name, co
+   ctx->hooks = new_hooks;
+   ctx->hook_count = new_hook_idx;
+ 
+-  for (size_t i = 0; i < target_info->stashed_vma_count; ) {
+-    struct stashed_vma *stash = &target_info->stashed_vmas[i];
+-    uintptr_t vma_end = stash->original_addr + stash->len;
+-
+-    /* INFO: A library's VMA is shared across all hooks for that library. We can only
+-               restore the VMA if no other hooks are using it. */
+-    bool is_still_hooked = false;
+-
+-    for (size_t j = 0; j < ctx->hook_count; j++) {
+-      uintptr_t hook_addr = (uintptr_t)ctx->hooks[j].address;
+-      if (hook_addr < stash->original_addr || hook_addr >= vma_end) continue;
+-
+-      is_still_hooked = true;
+-
+-      break;
+-    }
+-
+-    if (is_still_hooked) {
+-      i++;
+-
+-      continue;
+-    }
+-
+-    if (mremap((void *)stash->backup_addr, stash->len, stash->len, MREMAP_FIXED | MREMAP_MAYMOVE, (void *)stash->original_addr) == MAP_FAILED) {
+-      LOGE("Failed to restore original VMA for library %s", target_info->path);
+-
+-      free(old_hooks);
+-
+-      return false;
+-    }
+-
+-    if (i + 1 < target_info->stashed_vma_count)
+-      memmove(&target_info->stashed_vmas[i], &target_info->stashed_vmas[i + 1], (target_info->stashed_vma_count - i - 1) * sizeof(struct stashed_vma));
++  if (!plti_restore_unused_stashes(ctx, target_info)) {
++    free(old_hooks);
+ 
+-    target_info->stashed_vma_count--;
+-    if (target_info->stashed_vma_count == 0) {
+-      free(target_info->stashed_vmas);
+-      target_info->stashed_vmas = NULL;
+-    }
++    return false;
+   }
+ 
+   free(old_hooks);
+@@ -573,6 +629,15 @@ bool plti_deinit(struct plti *ctx) {
+   for (size_t i = 0; i < ctx->elf_image_count; i++) {
+     struct elf_info *info = &ctx->elf_infos[i];
+ 
++    for (size_t j = 0; j < info->stashed_vma_count; j++) {
++      struct stashed_vma *stash = &info->stashed_vmas[j];
++      if (!plti_vma_has_active_hooks(ctx, stash)) {
++        if (mremap((void *)stash->backup_addr, stash->len, stash->len, MREMAP_FIXED | MREMAP_MAYMOVE, (void *)stash->original_addr) != MAP_FAILED)
++          continue;
++      }
++      munmap((void *)stash->backup_addr, stash->len);
++    }
++
+     free(info->stashed_vmas);
+     free((void *)info->path);
+   }
+diff --git a/src/plti.h b/src/plti.h
+index c35880a..28d95db 100644
+--- a/src/plti.h
++++ b/src/plti.h
+@@ -2,6 +2,7 @@
+ #define PLTI_H
+ 
+ #include <stdbool.h>
++#include <stdint.h>
+ #include <sys/types.h>
+ 
+ 
+@@ -12,6 +13,7 @@ struct plti_hook {
+   const char *lib_name;
+   const char *name;
+   void *address;
++  uintptr_t original_value;
+ };
+ 
+ struct plti {

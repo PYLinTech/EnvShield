@@ -1,0 +1,16 @@
+#!/system/bin/sh
+# EnvShield — Vector v2.2 (LSPosed) Isolated Mount-Namespace Daemon Launcher
+DIR=${0%/*}
+
+if [ "${ENVSHIELD_VECTOR_ISOLATED:-0}" = 1 ]; then
+    mount tmpfs -t tmpfs /data/resource-cache >/dev/null 2>&1 || true
+fi
+
+_n=0
+while [ ! -S /dev/socket/zygote ] && [ "$_n" -lt 100 ]; do
+    sleep 0.1
+    _n=$((_n + 1))
+done
+
+exec /system/bin/app_process -Djava.class.path="$DIR/daemon.apk" /system/bin \
+    --nice-name=vectord org.matrix.vector.daemon.VectorDaemon "$@" >/dev/null 2>&1

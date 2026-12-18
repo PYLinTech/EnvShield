@@ -1,0 +1,7 @@
+id=envshield
+name=EnvShield
+version=v0.1.0
+versionCode=100
+author=EnvShield
+description=KernelSU 一键常用组件套件（ReZygisk · Vector · SUSFS · NoHello · TEESimulator · PIF · HMA-OSS）
+managedFeatures=kernel_umount

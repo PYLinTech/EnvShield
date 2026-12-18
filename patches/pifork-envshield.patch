@@ -1,0 +1,216 @@
+diff --git a/app/src/main/cpp/local_cxa_atexit_finalize_impl b/app/src/main/cpp/local_cxa_atexit_finalize_impl
+--- a/app/src/main/cpp/local_cxa_atexit_finalize_impl
++++ b/app/src/main/cpp/local_cxa_atexit_finalize_impl
+@@ -1 +1 @@
+-Subproject commit b269136606d6f230089fbf47a0b219f7f2ccef3c
++Subproject commit b269136606d6f230089fbf47a0b219f7f2ccef3c-dirty
+diff --git a/app/src/main/cpp/main.cpp b/app/src/main/cpp/main.cpp
+index 83538eb..6db7040 100644
+--- a/app/src/main/cpp/main.cpp
++++ b/app/src/main/cpp/main.cpp
+@@ -1,4 +1,5 @@
+ #include <android/log.h>
++#include <cerrno>
+ #include <sys/system_properties.h>
+ #include <unistd.h>
+ 
+@@ -6,20 +7,20 @@
+ #include "json/single_include/nlohmann/json.hpp"
+ #include "shadowhook.h"
+ 
+-#define LOGD(...) __android_log_print(ANDROID_LOG_DEBUG, "PIF/Native", __VA_ARGS__)
++static int verboseLogs = 0;
++#define LOGD(...) do { if (verboseLogs > 0) __android_log_print(ANDROID_LOG_DEBUG, "PIF/Native", __VA_ARGS__); } while (0)
+ 
+-#define DEX_FILE_PATH "/data/adb/modules/playintegrityfix/classes.dex"
++#define DEX_FILE_PATH "/data/adb/modules/envshield/plugins/pif/classes.dex"
+ 
+-#define PROP_FILE_PATH "/data/adb/modules/playintegrityfix/pif.prop"
+-#define CUSTOM_PROP_FILE_PATH "/data/adb/modules/playintegrityfix/custom.pif.prop"
++#define PROP_FILE_PATH "/data/adb/envshield/pif/pif.prop"
++#define CUSTOM_PROP_FILE_PATH "/data/adb/envshield/pif/custom.pif.prop"
+ 
+-#define JSON_FILE_PATH "/data/adb/modules/playintegrityfix/pif.json"
+-#define CUSTOM_JSON_FILE_PATH "/data/adb/modules/playintegrityfix/custom.pif.json"
++#define JSON_FILE_PATH "/data/adb/envshield/pif/pif.json"
++#define CUSTOM_JSON_FILE_PATH "/data/adb/envshield/pif/custom.pif.json"
+ 
+ #define VENDING_PACKAGE "com.android.vending"
+ #define DROIDGUARD_PACKAGE "com.google.android.gms.unstable"
+ 
+-static int verboseLogs = 0;
+ static int spoofBuild = 1;
+ static int spoofProps = 1;
+ static int spoofProvider = 1;
+@@ -31,18 +32,52 @@ static std::map<std::string, std::string> jsonProps;
+ 
+ typedef void (*T_Callback)(void *, const char *, const char *, uint32_t);
+ 
+-static std::map<void *, T_Callback> callbacks;
++struct PropHookCtx {
++    T_Callback orig;
++    void *cookie;
++};
+ 
+-static void modify_callback(void *cookie, const char *name, const char *value, uint32_t serial) {
+-    if (cookie == nullptr || name == nullptr || value == nullptr || !callbacks.contains(cookie)) return;
++static bool read_full(int fd, void *buf, size_t len) {
++    char *p = static_cast<char *>(buf);
++    while (len > 0) {
++        ssize_t n = read(fd, p, len);
++        if (n < 0) {
++            if (errno == EINTR) continue;
++            return false;
++        }
++        if (n == 0) return false;
++        p += n;
++        len -= static_cast<size_t>(n);
++    }
++    return true;
++}
++
++static bool write_full(int fd, const void *buf, size_t len) {
++    const char *p = static_cast<const char *>(buf);
++    while (len > 0) {
++        ssize_t n = write(fd, p, len);
++        if (n < 0) {
++            if (errno == EINTR) continue;
++            return false;
++        }
++        p += n;
++        len -= static_cast<size_t>(n);
++    }
++    return true;
++}
++
++static void modify_callback(void *raw_ctx, const char *name, const char *value, uint32_t serial) {
++    auto *ctx = static_cast<PropHookCtx *>(raw_ctx);
++    if (ctx == nullptr || ctx->orig == nullptr || name == nullptr || value == nullptr) return;
+ 
+     const char *oldValue = value;
+ 
+     std::string prop(name);
+ 
+-    if (jsonProps.count(prop)) {
++    auto it = jsonProps.find(prop);
++    if (it != jsonProps.end()) {
+         // Exact property match
+-        value = jsonProps[prop].c_str();
++        value = it->second.c_str();
+     } else {
+         // Leading * wildcard property match
+         for (const auto &p: jsonProps) {
+@@ -59,17 +94,17 @@ static void modify_callback(void *cookie, const char *name, const char *value, u
+         LOGD("[%s]: %s -> %s", name, oldValue, value);
+     }
+ 
+-    return callbacks[cookie](cookie, name, value, serial);
++    return ctx->orig(ctx->cookie, name, value, serial);
+ }
+ 
+ static void (*o_system_property_read_callback)(const prop_info *, T_Callback, void *);
+ 
+ static void my_system_property_read_callback(const prop_info *pi, T_Callback callback, void *cookie) {
+-    if (pi == nullptr || callback == nullptr || cookie == nullptr) {
++    if (pi == nullptr || callback == nullptr) {
+         return o_system_property_read_callback(pi, callback, cookie);
+     }
+-    callbacks[cookie] = callback;
+-    return o_system_property_read_callback(pi, modify_callback, cookie);
++    PropHookCtx ctx{callback, cookie};
++    return o_system_property_read_callback(pi, modify_callback, &ctx);
+ }
+ 
+ #include <dlfcn.h>
+@@ -140,12 +175,18 @@ public:
+     void preAppSpecialize(zygisk::AppSpecializeArgs *args) override {
+         bool isGms = false, isDroidGuardOrVending = false;
+ 
++        if (args->nice_name == nullptr || args->app_data_dir == nullptr) {
++            api->setOption(zygisk::DLCLOSE_MODULE_LIBRARY);
++            return;
++        }
++
+         auto rawProcess = env->GetStringUTFChars(args->nice_name, nullptr);
+         auto rawDir = env->GetStringUTFChars(args->app_data_dir, nullptr);
+ 
+-        // Prevent crash on apps with no data dir
+-        if (rawDir == nullptr) {
+-            env->ReleaseStringUTFChars(args->nice_name, rawProcess);
++        // Prevent crash on apps with no process name or data dir
++        if (rawProcess == nullptr || rawDir == nullptr) {
++            if (rawProcess != nullptr) env->ReleaseStringUTFChars(args->nice_name, rawProcess);
++            if (rawDir != nullptr) env->ReleaseStringUTFChars(args->app_data_dir, rawDir);
+             api->setOption(zygisk::DLCLOSE_MODULE_LIBRARY);
+             return;
+         }
+@@ -176,18 +217,25 @@ public:
+         long dexSize = 0, configSize = 0;
+ 
+         int fd = api->connectCompanion();
++        if (fd < 0) {
++            api->setOption(zygisk::DLCLOSE_MODULE_LIBRARY);
++            return;
++        }
+ 
+-        read(fd, &dexSize, sizeof(long));
+-        read(fd, &configSize, sizeof(long));
++        if (!read_full(fd, &dexSize, sizeof(long)) || !read_full(fd, &configSize, sizeof(long))) {
++            close(fd);
++            api->setOption(zygisk::DLCLOSE_MODULE_LIBRARY);
++            return;
++        }
+ 
+-        if (dexSize < 1) {
++        if (dexSize < 1 || dexSize > 16 * 1024 * 1024) {
+             close(fd);
+             LOGD("Couldn't read dex file");
+             api->setOption(zygisk::DLCLOSE_MODULE_LIBRARY);
+             return;
+         }
+ 
+-        if (configSize < 1) {
++        if (configSize < 1 || configSize > 1024 * 1024) {
+             close(fd);
+             LOGD("Couldn't read config file");
+             api->setOption(zygisk::DLCLOSE_MODULE_LIBRARY);
+@@ -198,10 +246,21 @@ public:
+         LOGD("Read from file descriptor for 'config' -> %ld bytes", configSize);
+ 
+         dexVector.resize(dexSize);
+-        read(fd, dexVector.data(), dexSize);
++        if (!read_full(fd, dexVector.data(), static_cast<size_t>(dexSize))) {
++            close(fd);
++            dexVector.clear();
++            api->setOption(zygisk::DLCLOSE_MODULE_LIBRARY);
++            return;
++        }
+ 
+         configVector.resize(configSize);
+-        read(fd, configVector.data(), configSize);
++        if (!read_full(fd, configVector.data(), static_cast<size_t>(configSize))) {
++            close(fd);
++            dexVector.clear();
++            configVector.clear();
++            api->setOption(zygisk::DLCLOSE_MODULE_LIBRARY);
++            return;
++        }
+ 
+         close(fd);
+ 
+@@ -476,11 +535,11 @@ static void companion(int fd) {
+         fclose(config);
+     }
+ 
+-    write(fd, &dexSize, sizeof(long));
+-    write(fd, &configSize, sizeof(long));
++    write_full(fd, &dexSize, sizeof(long));
++    write_full(fd, &configSize, sizeof(long));
+ 
+-    write(fd, dexVector.data(), dexSize);
+-    write(fd, configVector.data(), configSize);
++    if (dexSize > 0) write_full(fd, dexVector.data(), static_cast<size_t>(dexSize));
++    if (configSize > 0) write_full(fd, configVector.data(), static_cast<size_t>(configSize));
+ 
+     dexVector.clear();
+     configVector.clear();

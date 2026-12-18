@@ -1,0 +1,59 @@
+# EnvShield — Unified Deduplicated SELinux Policy
+# Combines ReZygisk, NoHello, TEESimulator, Vector (LSPosed), and SUSFS rules.
+
+# ── ReZygisk & NoHello ───────────────────────────────────────────────────────
+type zygisk_file file_type
+typeattribute zygisk_file mlstrustedobject
+allow zygote zygisk_file sock_file { read write }
+
+allow zygote unlabeled file { read open }
+allow zygote zygote capability sys_chroot
+
+allow zygote su dir search
+allow zygote su { lnk_file file } read
+allow zygote su fd use
+allow zygote ksu dir search
+allow zygote ksu { lnk_file file } read
+allow zygote ksu fd use
+
+allow zygote adb_data_file dir { open read getattr search }
+allow zygote adb_data_file file *
+allow zygote system_file dir { open read getattr search }
+allow zygote su memfd_file { getattr read write map execute }
+allow zygote ksu memfd_file { getattr read write map execute }
+allow zygote proc file { read open }
+allow zygote nsfs file { read open }
+allow zygote zygote process execmem
+allow system_server adb_data_file dir { open read getattr search }
+allow system_server adb_data_file file { open read getattr map }
+allow zygote tmpfs file *
+allow zygote appdomain_tmpfs file *
+
+# ── TEESimulator (keystore2 Binder Hook) ─────────────────────────────────────
+allow keystore self unix_stream_socket { create bind listen accept getopt setopt read write shutdown }
+allow su keystore unix_stream_socket connectto
+allow ksu keystore unix_stream_socket connectto
+allow crash_dump keystore process *
+allow keystore adb_data_file file *
+
+# ── Vector (LSPosed / dex2oat) ───────────────────────────────────────────────
+allow system_server system_server process execmem
+allow dex2oat dex2oat_exec file execute_no_trans
+allow dex2oat system_linker_exec file execute_no_trans
+allow shell shell dir write
+
+type xposed_file file_type
+typeattribute xposed_file mlstrustedobject
+allow { dex2oat installd isolated_app shell } xposed_file { file dir } *
+allow dex2oat { unlabeled tmpfs } file *
+allow zygote dex2oat unix_stream_socket *
+
+type xposed_data file_type
+typeattribute xposed_data mlstrustedobject
+allow * xposed_data { file dir } *
+
+# ── SUSFS Companion ──────────────────────────────────────────────────────────
+allow netd adb_data_file dir search
+allow zygote apk_data_file dir search
+allow zygote shell_data_file dir search
+allow zygote labeledfs filesystem unmount

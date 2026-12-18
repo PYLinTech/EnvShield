@@ -1,0 +1,32 @@
+# Enforce LF line endings for all text files (critical for Android ash / POSIX sh)
+* text=auto eol=lf
+
+*.sh      text eol=lf
+*.rule    text eol=lf
+*.prop    text eol=lf
+*.patch   text eol=lf -whitespace
+*.json    text eol=lf
+*.html    text eol=lf
+*.css     text eol=lf
+*.js      text eol=lf
+*.md      text eol=lf
+*.txt     text eol=lf
+*.yml     text eol=lf
+*.yaml    text eol=lf
+*.default text eol=lf
+envctl    text eol=lf
+daemon    text eol=lf
+cli       text eol=lf
+LICENSE   text eol=lf
+NOTICE    text eol=lf
+
+# Explicit binary markers (never apply line-ending conversion or text diff)
+*.so      binary
+*.dex     binary
+*.apk     binary
+*.zip     binary
+module/bin/ksu_susfs                   binary
+module/bin/zygiskd*                    binary
+module/bin/zygisk-ptrace*              binary
+module/plugins/teesim/arm64-v8a/inject binary
+module/plugins/vector/bin/dex2oat*     binary
