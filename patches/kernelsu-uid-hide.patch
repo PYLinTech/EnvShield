@@ -11,7 +11,7 @@ index 67075a0..24ec72a 100644
  ifdef KBUILD_EXTMOD
  ifeq ($(CONFIG_KSU_DISABLE_MANAGER),y)
 diff --git a/kernel/core/init.c b/kernel/core/init.c
-index 7c4daa9..3fb37a1 100644
+index 7c4daa9..c5b1b6b 100644
 --- a/kernel/core/init.c
 +++ b/kernel/core/init.c
 @@ -28,6 +28,7 @@
@@ -22,15 +22,16 @@ index 7c4daa9..3fb37a1 100644
  #include "infra/symbol_resolver.h"
  #include "preinit/preinit.h"
  
-@@ -159,6 +160,7 @@ int __init kernelsu_init(void)
-     ksu_lsm_hook_init();
-     ksu_selinux_hide_init();
-     ksu_shell_su_adb_only_init();
-+    ksu_uid_hide_init();
+@@ -209,6 +210,8 @@ int __init kernelsu_init(void)
+         ksu_file_wrapper_init();
+     }
  
-     ksu_supercalls_init();
-     ksu_app_profile_init();
-@@ -220,6 +222,7 @@ int __init kernelsu_init(void)
++    ksu_uid_hide_init();
++
+ #ifdef MODULE
+ #ifndef CONFIG_KSU_DEBUG
+     kobject_del(&THIS_MODULE->mkobj.kobj);
+@@ -220,6 +223,7 @@ int __init kernelsu_init(void)
  void __exit kernelsu_exit(void)
  {
      // Phase 1: Stop all hooks first to prevent new callbacks
@@ -40,11 +41,12 @@ index 7c4daa9..3fb37a1 100644
      ksu_supercalls_exit();
 diff --git a/kernel/feature/uid_hide.c b/kernel/feature/uid_hide.c
 new file mode 100644
-index 0000000..b0cc32d
+index 0000000..7cc570f
 --- /dev/null
 +++ b/kernel/feature/uid_hide.c
-@@ -0,0 +1,201 @@
+@@ -0,0 +1,203 @@
 +#include <linux/atomic.h>
++#include <linux/compiler.h>
 +#include <linux/cred.h>
 +#include <linux/errno.h>
 +#include <linux/kernel.h>
@@ -79,7 +81,7 @@ index 0000000..b0cc32d
 +    return (READ_ONCE(ksu_hidden_appids[bit >> 6]) & (1ULL << (bit & 63))) != 0;
 +}
 +
-+static long ksu_sys_getpriority(const struct pt_regs *regs)
++static long __nocfi ksu_sys_getpriority(const struct pt_regs *regs)
 +{
 +    if (likely(atomic_read(&ksu_uid_hide_enabled))) {
 +        int which = (int)PT_REGS_SYSCALL_PARM1(regs);
@@ -90,7 +92,6 @@ index 0000000..b0cc32d
 +                u32 caller_appid = caller_uid % PER_USER_RANGE;
 +                if ((uid_t)who != caller_uid &&
 +                    caller_appid >= FIRST_APPLICATION_UID &&
-+                    caller_appid <= LAST_APPLICATION_UID &&
 +                    !is_manager() &&
 +                    !ksu_is_allow_uid(caller_uid)) {
 +                    u32 target_appid = (u32)who % PER_USER_RANGE;
@@ -106,6 +107,8 @@ index 0000000..b0cc32d
 +            }
 +        }
 +    }
++    if (unlikely(!orig_sys_getpriority))
++        return -ENOSYS;
 +    return orig_sys_getpriority(regs);
 +}
 +
