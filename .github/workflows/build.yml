@@ -199,7 +199,7 @@ jobs:
 
   build-vector:
     name: Build Vector (artd injection)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout VeryBaaad/Vector
         uses: actions/checkout@v7
@@ -245,10 +245,13 @@ jobs:
           }
           GRADLE_EOF
 
-      - name: Setup ninja
-        uses: seanmiddleditch/gha-setup-ninja@v6
-        with:
-          version: 1.13.2
+      - name: Setup ninja 1.13.2
+        run: |
+          curl -fsSL https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-linux.zip -o /tmp/ninja.zip
+          sudo unzip -o /tmp/ninja.zip -d /usr/local/bin
+          sudo chmod +x /usr/local/bin/ninja
+          rm -f /tmp/ninja.zip
+          ninja --version
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
@@ -256,7 +259,7 @@ jobs:
       - name: Remove Android's cmake
         run: rm -rf "$ANDROID_HOME/cmake"
 
-      - name: Patch Vector paths & disable fmt C++23 module for NDK
+      - name: Patch Vector paths & disable C++23 std/fmt modules for NDK
         working-directory: vector
         run: |
           set -eu
@@ -265,11 +268,10 @@ jobs:
           sed -i 's|/data/adb/modules/zygisk_vector/|/data/adb/modules/envshield/plugins/vector/|g' "$D2O"
           ! grep -q "/data/adb/modules/zygisk_vector/" "$D2O"
           grep -n "liboat_hook" "$D2O"
-          CMAKE_EXT="external/CMakeLists.txt"
-          if ! grep -q "FMT_MODULE" "$CMAKE_EXT"; then
-            sed -i 's/^option(FMT_INSTALL OFF)$/option(FMT_INSTALL OFF)\noption(FMT_MODULE OFF)/' "$CMAKE_EXT"
+          if ! grep -q "CMAKE_CXX_MODULE_STD" build.gradle.kts; then
+            sed -i 's|"-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",|"-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",\n                        "-DCMAKE_CXX_MODULE_STD=OFF",\n                        "-DFMT_MODULE=OFF",|' build.gradle.kts
           fi
-          grep -n "FMT_MODULE" "$CMAKE_EXT"
+          grep -n -E "CMAKE_CXX_MODULE_STD|FMT_MODULE" build.gradle.kts
 
       - name: Build Vector Release ZIP
         working-directory: vector
@@ -345,13 +347,22 @@ jobs:
             cp -f ".tmp-vector/zn_modules.txt" "module/plugins/vector/zn_modules.txt"
           fi
           test -s "module/plugins/vector/zn_modules.txt"
-          for d in framework zygisk; do
-            if [ -d ".tmp-vector/$d" ]; then
-              rm -rf "module/plugins/vector/$d"
-              cp -a ".tmp-vector/$d" "module/plugins/vector/$d"
-            fi
-          done
-          rm -f module/plugins/vector/zygisk/x86.so module/plugins/vector/zygisk/x86_64.so
+          rm -rf module/plugins/vector/framework module/plugins/vector/zygisk
+          mkdir -p module/plugins/vector/framework module/plugins/vector/zygisk
+          cp -f .tmp-vector/framework/vector.dex module/plugins/vector/framework/vector.dex
+          if [ -f ".tmp-vector/lib/arm64-v8a/libzygisk.so" ]; then
+            cp -f .tmp-vector/lib/arm64-v8a/libzygisk.so module/plugins/vector/zygisk/arm64-v8a.so
+          elif [ -f ".tmp-vector/zygisk/arm64-v8a.so" ]; then
+            cp -f .tmp-vector/zygisk/arm64-v8a.so module/plugins/vector/zygisk/arm64-v8a.so
+          fi
+          if [ -f ".tmp-vector/lib/armeabi-v7a/libzygisk.so" ]; then
+            cp -f .tmp-vector/lib/armeabi-v7a/libzygisk.so module/plugins/vector/zygisk/armeabi-v7a.so
+          elif [ -f ".tmp-vector/zygisk/armeabi-v7a.so" ]; then
+            cp -f .tmp-vector/zygisk/armeabi-v7a.so module/plugins/vector/zygisk/armeabi-v7a.so
+          fi
+          test -s module/plugins/vector/framework/vector.dex
+          test -s module/plugins/vector/zygisk/arm64-v8a.so
+          test -s module/plugins/vector/daemon.apk
           rm -rf module/plugins/vector/bin
           mkdir -p module/plugins/vector/bin
           [ -f ".tmp-vector/bin/arm64-v8a/dex2oat" ] && cp -f ".tmp-vector/bin/arm64-v8a/dex2oat" module/plugins/vector/bin/dex2oat64
