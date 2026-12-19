@@ -19,6 +19,6 @@ cfg_load
 conflict_resolve boot
 susfs_post_fs_data
 plugins_sync_flags
+plugins_start_zygisk "$@"
 auto_hma_sync
 props_early
-plugins_start_zygisk "$@"

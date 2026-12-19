@@ -19,7 +19,7 @@ on:
       nyazygisk_ref:
         description: 'HSSkyBoy/NyaZygisk tag or commit to patch'
         required: false
-        default: 'v2.7'
+        default: 'f719d8540d0b7d8108fee4f3367f1da8b2cd4b01'
         type: string
       vector_ref:
         description: 'VeryBaaad/Vector commit or branch'
@@ -106,7 +106,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: HSSkyBoy/NyaZygisk
-          ref: ${{ inputs.nyazygisk_ref || 'v2.7' }}
+          ref: ${{ inputs.nyazygisk_ref || 'f719d8540d0b7d8108fee4f3367f1da8b2cd4b01' }}
           submodules: recursive
           fetch-depth: 0
           path: nyazygisk
@@ -263,11 +263,13 @@ jobs:
         working-directory: vector
         run: |
           set -eu
-          D2O="daemon/src/main/kotlin/org/matrix/vector/daemon/env/Dex2OatServer.kt"
-          grep -q "/data/adb/modules/zygisk_vector/" "$D2O"
-          sed -i 's|/data/adb/modules/zygisk_vector/|/data/adb/modules/envshield/plugins/vector/|g' "$D2O"
-          ! grep -q "/data/adb/modules/zygisk_vector/" "$D2O"
-          grep -n "liboat_hook" "$D2O"
+          for VF in             "daemon/src/main/kotlin/org/matrix/vector/daemon/env/Dex2OatServer.kt"             "zygisk/src/main/cpp/dex2oat_inject.cpp"; do
+            grep -q "/data/adb/modules/zygisk_vector/" "$VF"
+            sed -i 's|/data/adb/modules/zygisk_vector/|/data/adb/modules/envshield/plugins/vector/|g' "$VF"
+            ! grep -q "/data/adb/modules/zygisk_vector/" "$VF"
+            grep -n "/data/adb/modules/envshield/plugins/vector/" "$VF"
+          done
+          ! grep -rn "/data/adb/modules/zygisk_vector/" daemon/src zygisk/src
           if ! grep -q "CMAKE_CXX_MODULE_STD" build.gradle.kts; then
             sed -i 's|"-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",|"-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",\n                        "-DCMAKE_CXX_MODULE_STD=OFF",\n                        "-DFMT_MODULE=OFF",|' build.gradle.kts
           fi

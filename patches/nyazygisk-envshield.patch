@@ -1,81 +1,111 @@
-diff --git a/loader/src/ptracer/monitor_impl.cpp b/loader/src/ptracer/monitor_impl.cpp
-index 7bc809f..b4ef2a8 100644
---- a/loader/src/ptracer/monitor_impl.cpp
-+++ b/loader/src/ptracer/monitor_impl.cpp
-@@ -254,38 +254,7 @@ void AppMonitor::update_status() {
-     if (!atomic_write_file(prop_path_, installed_status)) {
-         LOGE("Failed to write runtime module.prop: %s", prop_path_.c_str());
+diff --git a/zygiskd/src/monitor/status.rs b/zygiskd/src/monitor/status.rs
+index 6570b9b..596ac84 100644
+--- a/zygiskd/src/monitor/status.rs
++++ b/zygiskd/src/monitor/status.rs
+@@ -235,29 +235,8 @@ impl StatusTracker {
+             );
+         }
+ 
+-        let mut write_installed = true;
+-        if let Some(init_code) = self.initial_version_code
+-            && let Some(disk_code) = read_disk_version_code(&self.installed_prop_path)
+-            && disk_code > init_code
+-        {
+-            log::info!(
+-                "module.prop updated by external installer (disk: {} > memory: {}); skip overwriting",
+-                disk_code,
+-                init_code
+-            );
+-            write_installed = false;
+-        }
+-
+-        if write_installed
+-            && let Err(e) =
+-                atomic_write_file(&self.installed_prop_path, mod_prop_text.as_bytes(), 0o644)
+-        {
+-            log::error!(
+-                "Failed to write installed module.prop {}: {}",
+-                self.installed_prop_path.display(),
+-                e
+-            );
+-        }
++        let _ = (&self.initial_version_code, &self.installed_prop_path, &mod_prop_text);
++        // EnvShield manages its own module.prop description via ksud override.description.
      }
--
--    const auto module_prop = get_module_dir() + "/module.prop";
--    bool should_write_installed_prop = true;
--    if (initial_version_code_ >= 0) {
--        auto cur_file = xopen_file(module_prop.c_str(), "r");
--        if (cur_file != nullptr) {
--            file_readline(false, cur_file.get(), [&](std::string_view line_view) -> bool {
--                if (line_view.starts_with("versionCode=")) {
--                    std::string code_str(line_view.substr(12));
--                    while (!code_str.empty() && (code_str.back() == '\r' || code_str.back() == '\n' ||
--                                                 code_str.back() == ' ' || code_str.back() == '\t')) {
--                        code_str.pop_back();
--                    }
--                    char *end_ptr = nullptr;
--                    long disk_code = strtol(code_str.c_str(), &end_ptr, 10);
--                    if (end_ptr != code_str.c_str() && disk_code > initial_version_code_) {
--                        LOGI("module.prop updated by external installer (disk: %ld > memory: %ld); skip overwriting",
--                             disk_code, initial_version_code_);
--                        should_write_installed_prop = false;
--                        return false;
--                    }
--                }
--                return true;
--            });
--        }
--    }
--
--    if (should_write_installed_prop) {
--        if (!atomic_write_file(module_prop, runtime_status)) {
--            LOGE("Failed to write installed module.prop: %s", module_prop.c_str());
--        }
--    }
-+    // EnvShield manages its own module.prop description via ksud override.description.
+ 
+     fn write_abi_section(
+diff --git a/zygiskd/src/zn_config.rs b/zygiskd/src/zn_config.rs
+index ec36490..1987bb6 100644
+--- a/zygiskd/src/zn_config.rs
++++ b/zygiskd/src/zn_config.rs
+@@ -37,23 +37,28 @@ fn is_skipped_init_target(val: &str) -> bool {
+     )
  }
  
- bool AppMonitor::load_status_metadata() {
+-fn iter_active_module_dirs(modules_dir: &Path) -> Vec<(String, PathBuf)> {
+-    let Ok(dir) = fs::read_dir(modules_dir) else {
+-        return Vec::new();
+-    };
++pub fn iter_active_module_dirs(modules_dir: &Path) -> Vec<(String, PathBuf)> {
+     let mut active = Vec::new();
+-    for entry in dir.flatten() {
+-        let os_name = entry.file_name();
+-        let name = os_name.to_string_lossy();
+-        if name.starts_with('.') {
+-            continue;
+-        }
+-        let mod_dir = entry.path();
+-        if !mod_dir.is_dir() || mod_dir.join("disable").exists() || mod_dir.join("remove").exists()
+-        {
++    let plugins_dir = modules_dir.join("envshield/plugins");
++    for root in [modules_dir, plugins_dir.as_path()] {
++        let Ok(dir) = fs::read_dir(root) else {
+             continue;
++        };
++        for entry in dir.flatten() {
++            let os_name = entry.file_name();
++            let name = os_name.to_string_lossy();
++            if name.starts_with('.') {
++                continue;
++            }
++            let mod_dir = entry.path();
++            if !mod_dir.is_dir()
++                || mod_dir.join("disable").exists()
++                || mod_dir.join("remove").exists()
++            {
++                continue;
++            }
++            active.push((name.into_owned(), mod_dir));
+         }
+-        active.push((name.into_owned(), mod_dir));
+     }
+     active.sort_by(|a, b| a.0.cmp(&b.0));
+     active
 diff --git a/zygiskd/src/zygiskd.rs b/zygiskd/src/zygiskd.rs
-index 4daf11a..7e63e51 100644
+index 1c5cbb7..54e96ce 100644
 --- a/zygiskd/src/zygiskd.rs
 +++ b/zygiskd/src/zygiskd.rs
-@@ -506,8 +506,8 @@ fn send_startup_info(modules: &[Module]) -> Result<()> {
+@@ -519,13 +519,12 @@ fn send_startup_info(modules: &[Module]) -> Result<()> {
              }
  
              // Scan for Zygisk Next modules (zn_modules.txt)
 -            if let Ok(dir) = fs::read_dir(constants::PATH_MODULES_DIR) {
 -                for entry in dir.flatten() {
+-                    let name = entry.file_name().into_string().unwrap_or_default();
+-                    let zn_file = entry.path().join("zn_modules.txt");
+-                    let disabled = entry.path().join("disable");
+-                    let remove = entry.path().join("remove");
+-                    if zn_file.exists() && !disabled.exists() && !remove.exists() {
 +            {
-+                for entry in read_module_entries() {
-                     let name = entry.file_name().into_string().unwrap_or_default();
-                     let zn_file = entry.path().join("zn_modules.txt");
-                     let disabled = entry.path().join("disable");
-@@ -574,29 +574,40 @@ fn get_arch() -> Result<&'static str> {
-     }
- }
- 
-+const PATH_ENVSHIELD_PLUGINS: &str = "/data/adb/modules/envshield/plugins";
-+
-+fn read_module_entries() -> Vec<fs::DirEntry> {
-+    let mut entries = Vec::new();
-+    for root in [constants::PATH_MODULES_DIR, PATH_ENVSHIELD_PLUGINS] {
-+        if let Ok(dir) = fs::read_dir(root) {
-+            entries.extend(dir.flatten());
-+        }
-+    }
-+    entries
-+}
-+
- /// Scans the module directory, loads valid modules, and creates memfds for their libraries.
- fn load_modules() -> Result<Vec<Module>> {
-     let arch = get_arch()?;
++                for (name, mod_dir) in
++                    crate::zn_config::iter_active_module_dirs(Path::new(constants::PATH_MODULES_DIR))
++                {
++                    let zn_file = mod_dir.join("zn_modules.txt");
++                    if zn_file.exists() {
+                         let (targets, has_companion) =
+                             crate::zn_config::summarize_module_zn_config(&zn_file)
+                                 .unwrap_or_default();
+@@ -583,29 +582,20 @@ fn load_modules() -> Result<Vec<Module>> {
      debug!("Daemon architecture: {arch}");
  
      let mut modules = Vec::new();
@@ -86,46 +116,35 @@ index 4daf11a..7e63e51 100644
 -        // that does exist, and must be reported rather than passed off as an empty set:
 -        // `refresh_modules` would otherwise retire every live module and call it success.
 -        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
--            warn!("No module directory at {}", constants::PATH_MODULES_DIR);
--            return Ok(modules);
--        }
++    if let Err(e) = fs::read_dir(constants::PATH_MODULES_DIR) {
++        if e.kind() == std::io::ErrorKind::NotFound {
+             warn!("No module directory at {}", constants::PATH_MODULES_DIR);
+             return Ok(modules);
+         }
 -        Err(e) => {
 -            return Err(e)
 -                .with_context(|| format!("Failed to read {}", constants::PATH_MODULES_DIR));
-+    let dir_entries = read_module_entries();
-+    if dir_entries.is_empty() {
-+        match fs::read_dir(constants::PATH_MODULES_DIR) {
-+            Ok(_) => {}
-+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-+                warn!("No module directory at {}", constants::PATH_MODULES_DIR);
-+                return Ok(modules);
-+            }
-+            Err(e) => {
-+                return Err(e)
-+                    .with_context(|| format!("Failed to read {}", constants::PATH_MODULES_DIR));
-+            }
-         }
+-        }
 -    };
++        return Err(e).with_context(|| format!("Failed to read {}", constants::PATH_MODULES_DIR));
 +    }
  
 -    for entry in dir.flatten() {
-+    for entry in dir_entries {
-         let name = entry.file_name().into_string().unwrap_or_default();
-         let so_path = entry.path().join(format!("zygisk/{arch}.so"));
-         let disabled_flag = entry.path().join("disable");
-@@ -888,10 +899,7 @@ fn handle_request_companion_socket(stream: &mut UnixStream, context: &AppContext
- /// Verifies that `canonical_lib` is an active ZN module declared with `companion`
- /// inside `/data/adb/modules/*/zn_modules.txt`. Prevents arbitrary `.so` loading as root.
- fn is_allowed_zn_companion(canonical_lib: &Path) -> bool {
--    let Ok(dir) = fs::read_dir(constants::PATH_MODULES_DIR) else {
--        return false;
--    };
--    for entry in dir.flatten() {
-+    for entry in read_module_entries() {
-         let mod_dir = entry.path();
-         if mod_dir.join("disable").exists() || mod_dir.join("remove").exists() {
+-        let name = entry.file_name().into_string().unwrap_or_default();
+-        let so_path = entry.path().join(format!("zygisk/{arch}.so"));
+-        let disabled_flag = entry.path().join("disable");
+-        let remove_flag = entry.path().join("remove");
++    for (name, mod_dir) in
++        crate::zn_config::iter_active_module_dirs(Path::new(constants::PATH_MODULES_DIR))
++    {
++        let so_path = mod_dir.join(format!("zygisk/{arch}.so"));
+ 
+-        if !so_path.exists() || disabled_flag.exists() || remove_flag.exists() {
++        if !so_path.exists() {
              continue;
-@@ -1234,7 +1242,12 @@ fn handle_get_module_dir(stream: &mut UnixStream, context: &AppContext) -> Resul
+         }
+ 
+@@ -1323,7 +1313,12 @@ fn handle_get_module_dir(stream: &mut UnixStream, context: &AppContext) -> Resul
      let index = stream.read_usize()?;
      let modules = context.modules();
      let module = module_at(&modules, index)?;
@@ -134,32 +153,8 @@ index 4daf11a..7e63e51 100644
 +    let dir_path = if Path::new(&primary_path).is_dir() {
 +        primary_path
 +    } else {
-+        format!("{}/{}", PATH_ENVSHIELD_PLUGINS, module.name)
++        format!("{}/envshield/plugins/{}", constants::PATH_MODULES_DIR, module.name)
 +    };
      let dir = fs::File::open(dir_path)?;
      stream.send_fd(dir.as_raw_fd())?;
      Ok(())
-@@ -1324,13 +1337,7 @@ fn scan_zn_modules_for_target(
-     use_memfd: bool,
- ) -> Result<Vec<ZnPlanModule>> {
-     let mut results = Vec::new();
--    let dir = match fs::read_dir(constants::PATH_MODULES_DIR) {
--        Ok(d) => d,
--        Err(e) => {
--            warn!("Failed to read modules directory for ZN: {}", e);
--            return Ok(results);
--        }
--    };
-+    let dir_entries = read_module_entries();
- 
-     let canon_proc = if process_path.is_empty() {
-         None
-@@ -1340,7 +1347,7 @@ fn scan_zn_modules_for_target(
-     let mut seen_libs = std::collections::HashSet::new();
-     let mut staged_idx = 0usize;
- 
--    for entry in dir.flatten() {
-+    for entry in dir_entries {
-         let mod_dir = entry.path();
-         let disabled = mod_dir.join("disable");
-         let remove = mod_dir.join("remove");

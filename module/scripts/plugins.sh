@@ -200,25 +200,25 @@ _plugins_nya_workdir() {
 # Launch patched NyaZygisk stage post-fs-data (ARM64, single-directory plugins/ scan)
 plugins_start_zygisk() {
     [ "$ENABLE_ZYGISK" = 1 ] || { log_msg ZYGISK "disabled by config"; return 0; }
-    [ -x "$MODDIR/bin/zygisk-ptrace64" ] || { log_msg ZYGISK "missing bin/zygisk-ptrace64"; return 1; }
+    [ -x "$MODDIR/bin/zygiskd64" ] || { log_msg ZYGISK "missing bin/zygiskd64"; return 1; }
 
     mkdir -p "$DATA_DIR" 2>/dev/null || true
     chmod 0755 "$DATA_DIR" 2>/dev/null || true
     chcon u:object_r:adb_data_file:s0 "$DATA_DIR" 2>/dev/null || true
     _plugins_nya_workdir
 
-    "$MODDIR/bin/zygisk-ptrace64" stage post-fs-data "$@" </dev/null >/dev/null 2>&1 || true
+    "$MODDIR/bin/zygiskd64" stage post-fs-data "$@" </dev/null >/dev/null 2>&1 || true
     log_msg ZYGISK "NyaZygisk post-fs-data stage executed (arm64)"
 }
 
 plugins_post_mount_zygisk() {
-    [ "$ENABLE_ZYGISK" = 1 ] && [ -x "$MODDIR/bin/zygisk-ptrace64" ] || return 0
-    "$MODDIR/bin/zygisk-ptrace64" stage post-mount "$@" </dev/null >/dev/null 2>&1 || true
+    [ "$ENABLE_ZYGISK" = 1 ] && [ -x "$MODDIR/bin/zygiskd64" ] || return 0
+    "$MODDIR/bin/zygiskd64" stage post-mount "$@" </dev/null >/dev/null 2>&1 || true
 }
 
 plugins_service_zygisk() {
-    [ "$ENABLE_ZYGISK" = 1 ] && [ -x "$MODDIR/bin/zygisk-ptrace64" ] || return 0
-    "$MODDIR/bin/zygisk-ptrace64" stage service "$@" </dev/null >/dev/null 2>&1 || true
+    [ "$ENABLE_ZYGISK" = 1 ] && [ -x "$MODDIR/bin/zygiskd64" ] || return 0
+    "$MODDIR/bin/zygiskd64" stage service "$@" </dev/null >/dev/null 2>&1 || true
 }
 
 plugins_stop_teesim() {
