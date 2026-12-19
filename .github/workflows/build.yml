@@ -122,7 +122,32 @@ jobs:
         with:
           distribution: zulu
           java-version: '21'
-          cache: gradle
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Configure Gradle Maven Central mirror
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat << 'GRADLE_EOF' > ~/.gradle/init.d/maven-mirror.gradle
+          def googleMirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
+          def redirectCentral = { repos ->
+              repos.withType(MavenArtifactRepository).configureEach { repo ->
+                  def u = repo.url?.toString()
+                  if (u != null && (u.startsWith('https://repo.maven.apache.org/maven2') || u.startsWith('https://repo1.maven.org/maven2'))) {
+                      repo.setUrl(googleMirror)
+                  }
+              }
+          }
+          gradle.beforeSettings { settings ->
+              redirectCentral(settings.pluginManagement.repositories)
+              redirectCentral(settings.dependencyResolutionManagement.repositories)
+          }
+          gradle.beforeProject { proj ->
+              redirectCentral(proj.buildscript.repositories)
+              redirectCentral(proj.repositories)
+          }
+          GRADLE_EOF
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
@@ -194,11 +219,31 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6
 
-      - name: Configure Gradle properties
+      - name: Configure Gradle properties & Maven Central mirror
         run: |
+          mkdir -p ~/.gradle/init.d
           echo 'android.native.buildOutput=verbose' >> ~/.gradle/gradle.properties
           echo 'org.gradle.parallel=true' >> ~/.gradle/gradle.properties
           echo 'org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8 -XX:+UseParallelGC' >> ~/.gradle/gradle.properties
+          cat << 'GRADLE_EOF' > ~/.gradle/init.d/maven-mirror.gradle
+          def googleMirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
+          def redirectCentral = { repos ->
+              repos.withType(MavenArtifactRepository).configureEach { repo ->
+                  def u = repo.url?.toString()
+                  if (u != null && (u.startsWith('https://repo.maven.apache.org/maven2') || u.startsWith('https://repo1.maven.org/maven2'))) {
+                      repo.setUrl(googleMirror)
+                  }
+              }
+          }
+          gradle.beforeSettings { settings ->
+              redirectCentral(settings.pluginManagement.repositories)
+              redirectCentral(settings.dependencyResolutionManagement.repositories)
+          }
+          gradle.beforeProject { proj ->
+              redirectCentral(proj.buildscript.repositories)
+              redirectCentral(proj.repositories)
+          }
+          GRADLE_EOF
 
       - name: Setup ninja
         uses: seanmiddleditch/gha-setup-ninja@v6
@@ -211,7 +256,7 @@ jobs:
       - name: Remove Android's cmake
         run: rm -rf "$ANDROID_HOME/cmake"
 
-      - name: Patch Vector liboat_hook path for EnvShield single-directory layout
+      - name: Patch Vector paths & disable fmt C++23 module for NDK
         working-directory: vector
         run: |
           set -eu
@@ -220,6 +265,11 @@ jobs:
           sed -i 's|/data/adb/modules/zygisk_vector/|/data/adb/modules/envshield/plugins/vector/|g' "$D2O"
           ! grep -q "/data/adb/modules/zygisk_vector/" "$D2O"
           grep -n "liboat_hook" "$D2O"
+          CMAKE_EXT="external/CMakeLists.txt"
+          if ! grep -q "FMT_MODULE" "$CMAKE_EXT"; then
+            sed -i 's/^option(FMT_INSTALL OFF)$/option(FMT_INSTALL OFF)\noption(FMT_MODULE OFF)/' "$CMAKE_EXT"
+          fi
+          grep -n "FMT_MODULE" "$CMAKE_EXT"
 
       - name: Build Vector Release ZIP
         working-directory: vector
