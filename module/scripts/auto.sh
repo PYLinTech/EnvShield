@@ -328,6 +328,86 @@ auto_uid_hide_sync() {
     return 0
 }
 
+# Sync Vector enabled module scopes into dex2oat64/dex2oat32 config trailers.
+# Non-scoped user apps compile cleanly via stock dex2oat (eliminates ART ODEX inlining flag leaks).
+# Sets: _DEX2OAT_SYNCED=0|1, _DEX2OAT_SCOPE_CNT, _DEX2OAT_ALL_APPS
+auto_dex2oat_sync() {
+    _DEX2OAT_SYNCED=0
+    _DEX2OAT_SCOPE_CNT=0
+    _DEX2OAT_ALL_APPS=0
+    [ "$ENABLE_ZYGISK" = 1 ] && [ "$ENABLE_VECTOR" = 1 ] || return 0
+    [ -x "$DEX2OAT_CTL_BIN" ] || return 0
+
+    _d2o_en=${VECTOR_DEX2OAT_GUARD:-1}
+    _d2o_changed=0
+    _d2o_any=0
+
+    for _d2o_bin in "$MODDIR/plugins/vector/bin/dex2oat64" "$MODDIR/plugins/vector/bin/dex2oat32"; do
+        [ -f "$_d2o_bin" ] || continue
+        _d2o_out=$("$DEX2OAT_CTL_BIN" sync "$_d2o_bin" "$_d2o_en" "$VECTOR_DB_FILE" 2>/dev/null || true)
+        [ -n "$_d2o_out" ] || continue
+        _d2o_any=1
+        for _kv in $_d2o_out; do
+            case "$_kv" in
+                scope_count=*) _DEX2OAT_SCOPE_CNT=${_kv#scope_count=} ;;
+                all_apps=*)    _DEX2OAT_ALL_APPS=${_kv#all_apps=} ;;
+                changed=1)     _d2o_changed=1 ;;
+            esac
+        done
+    done
+    [ "$_d2o_any" = 1 ] || return 0
+
+    [ -d "$DATA_DIR" ] || mkdir -p "$DATA_DIR" 2>/dev/null || true
+    printf '%s\n' "${_DEX2OAT_SCOPE_CNT:-0}" > "$DATA_DIR/.dex2oat_scope_cnt"
+    printf '%s\n' "${_DEX2OAT_ALL_APPS:-0}" > "$DATA_DIR/.dex2oat_all_apps"
+    _DEX2OAT_SYNCED=1
+
+    if [ "$_d2o_changed" = 1 ]; then
+        if [ "$_d2o_en" != 1 ]; then
+            log_msg VECTOR "dex2oat guard disabled (Vector default compilation)"
+        elif [ "$_DEX2OAT_ALL_APPS" = 1 ]; then
+            log_msg VECTOR "dex2oat guard fallback (auto_include module active)"
+        else
+            log_msg VECTOR "dex2oat guard synced (${_DEX2OAT_SCOPE_CNT} scoped user app(s))"
+        fi
+    fi
+    return 0
+}
+
+# Scan & reset pre-existing tainted non-scoped /data/app ODEX artifacts containing inline-max-code-units=.
+# Sets: _DEX2OAT_CLEANED_CNT
+auto_dex2oat_clean() {
+    _DEX2OAT_CLEANED_CNT=0
+    [ "$ENABLE_ZYGISK" = 1 ] && [ "$ENABLE_VECTOR" = 1 ] && [ "${VECTOR_DEX2OAT_GUARD:-1}" = 1 ] || return 0
+    [ -x "$DEX2OAT_CTL_BIN" ] || return 0
+    _d2o_bin="$MODDIR/plugins/vector/bin/dex2oat64"
+    [ -f "$_d2o_bin" ] || return 0
+
+    _d2o_cmd="${ENVSHIELD_CMD_BIN:-cmd}"
+    command -v "$_d2o_cmd" >/dev/null 2>&1 || return 0
+    _d2o_root="${ENVSHIELD_DATA_APP_DIR:-/data/app}"
+
+    _d2o_pkgs=$("$DEX2OAT_CTL_BIN" scan-tainted "$_d2o_bin" "$_d2o_root" 2>/dev/null || true)
+    [ -n "$_d2o_pkgs" ] || return 0
+
+    _d2o_seen=" "
+    for _d2o_pkg in $_d2o_pkgs; do
+        case "$_d2o_pkg" in
+            ''|*[!A-Za-z0-9._]*) continue ;;
+        esac
+        case "$_d2o_seen" in *" $_d2o_pkg "*) continue ;; esac
+        _d2o_seen="${_d2o_seen}${_d2o_pkg} "
+        if "$_d2o_cmd" package compile --reset "$_d2o_pkg" >/dev/null 2>&1; then
+            _DEX2OAT_CLEANED_CNT=$((_DEX2OAT_CLEANED_CNT + 1))
+        fi
+    done
+
+    if [ "$_DEX2OAT_CLEANED_CNT" -gt 0 ]; then
+        log_msg VECTOR "reset ${_DEX2OAT_CLEANED_CNT} tainted non-scoped ODEX package(s)"
+    fi
+    return 0
+}
+
 # Shared atomic JSON "apps" array editor for TEESimulator config.json
 # Usage: teesim_edit_apps <add|remove> <newline-separated pkg list>
 # Returns: 0 = modified, 3 = unchanged (no-op), 2 = invalid/missing apps array

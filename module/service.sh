@@ -17,4 +17,5 @@ cfg_load
 props_service
 susfs_service
 auto_teesim_sync
+auto_dex2oat_sync
 plugins_start_daemons

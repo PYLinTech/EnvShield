@@ -22,6 +22,8 @@ cfg_load
 
 props_late
 auto_uid_hide_sync
+auto_dex2oat_sync
+( auto_dex2oat_clean ) </dev/null >/dev/null 2>&1 &
 auto_pif_bootstrap
 susfs_boot_completed
 ksu_update_desc

@@ -60,6 +60,7 @@ su -c "$ENVCTL logs [行数] [标签]"         # 查看运行日志
 - **SUSFS / NoHello 自动仲裁**：启动时自动检测内核是否集成 SUSFS；存在 SUSFS 时启用内核态隐藏并自动让位 NoHello，标准内核下跳过 SUSFS 并由 NoHello 接管挂载隔离。
 - **默认自动维护**：开机自动按本机**已安装黑名单应用**同步 HMA-OSS 规则与内核 UID 隐藏位图（检测到手动修改 HMA 后自动让位）；首次开机联网拉取 Play Integrity 指纹；系统 ADB 设置默认保持原样，不自动修改。
 - **进程 UID 隐藏（LKM 按需增强）**：刷入模块时不修改启动分区，仅按本机 KMI 保留匹配补丁镜像；官方 KernelSU 3.x LKM 用户可在 WebUI「高级 → 进程 UID 隐藏」中手动修补启用或随时还原官方版本（补丁位于 `patches/kernelsu-uid-hide.patch`，通过 `.github/workflows/build.yml` 自动构建全 KMI 镜像）。
+- **非作用域应用纯净编译（Vector dex2oat 守卫）**：自编译 `dex2oat64`/`dex2oat32` 包装器自动同步 Vector 已启用模块的作用域，仅对系统框架与作用域内应用禁用 ART 内联；其余第三方应用直接透传系统原厂 `dex2oat` 编译，开机及「同步规则」时自动重置已残留 `inline-max-code-units=` 标记的非作用域 ODEX，避免跨 Android 版本暴露编译特征。
 - **硬件证明与卸载保留**：本模块不内置任何 `keybox.xml`。如需使用硬件证明，请自备有效证书放至 `/data/adb/teesim/keybox.xml` 并执行重载服务。卸载模块时清理运行时数据并保留用户自备的 `keybox.xml`。
 - **最小 SELinux 策略**：根据已启用组件和内核环境动态裁剪 `sepolicy.rule`，停用 Vector 或 Zygisk 时不保留多余策略规则。
 
@@ -72,7 +73,7 @@ sh ./build.sh            # 生成 dist/EnvShield_<version>.zip 及 .sha256
 
 版本号统一在 [module/module.prop](module/module.prop) 的 `version=` 维护，运行 `sh ./build.sh` 时会自动同步 `versionCode` 与打包文件名，WebUI 与 CLI 均在运行时读取该值。
 
-自编译组件的源码补丁位于 `patches/`，构建脚本见 `scripts/build-nohello.sh`、`scripts/build-pifork.sh` 与 `scripts/build-uidctl.sh`。
+自编译组件的源码补丁位于 `patches/`，构建脚本见 `scripts/build-nohello.sh`、`scripts/build-pifork.sh`、`scripts/build-uidctl.sh` 与 `scripts/build-dex2oat.sh`。
 
 ## 许可协议
 

@@ -18,7 +18,7 @@ for _f in \
 done
 
 echo "1/5 Checking POSIX shell & WebUI syntax..."
-for _f in $SH_FILES build.sh scripts/build-pifork.sh scripts/build-nohello.sh scripts/verify.sh; do
+for _f in $SH_FILES build.sh scripts/build-pifork.sh scripts/build-nohello.sh scripts/build-uidctl.sh scripts/build-dex2oat.sh scripts/verify.sh; do
     sh -n "$_f"
 done
 if command -v node >/dev/null 2>&1; then
@@ -28,7 +28,7 @@ echo "  ✓ Syntax checks passed"
 
 echo "2/5 Checking bashisms, WebUI hygiene & SELinux deduplication..."
 if grep -rnE '(^|[[:space:]])(local[[:space:]]|function[[:space:]]|source[[:space:]]|\[\[|<<<|\$RANDOM|\$'\'')' \
-    $SH_FILES build.sh scripts/build-pifork.sh scripts/build-nohello.sh; then
+    $SH_FILES build.sh scripts/build-pifork.sh scripts/build-nohello.sh scripts/build-uidctl.sh scripts/build-dex2oat.sh; then
     echo "FAIL: Bashism detected in POSIX shell script" >&2
     exit 1
 fi
@@ -103,6 +103,7 @@ elf_16k = [
     "module/lib64/libzygisk.so",
     "module/bin/ksu_susfs",
     "module/bin/ksu-uidctl",
+    "module/bin/dex2oat-ctl",
     "module/plugins/nohello/zygisk/arm64-v8a.so",
     "module/plugins/pif/zygisk/arm64-v8a.so",
     "module/plugins/hma/zygisk/arm64-v8a.so",
@@ -175,7 +176,21 @@ for p in ("module/bin/envctl", "module/webroot/index.html", "module/webroot/app.
     if mv in open(p).read():
         raise SystemExit(f"Hardcoded module version {mv} found in {p}; read from module.prop instead")
 
-# 9. Verify bundled LKM manifest & SHA-256 integrity whenever module/lkm/*.ko are present
+# 9. Verify Vector dex2oat-guard socket placeholder & 16KB CRC32 config trailer
+import zlib
+for p in ("module/plugins/vector/bin/dex2oat64", "module/plugins/vector/bin/dex2oat32"):
+    raw = open(p, "rb").read()
+    assert b"5291374ceda0aef7c5d86cd2a4f6a3ac" in raw, f"Missing Vector socket placeholder in {p}"
+    assert len(raw) > 16384, f"Missing 16KB config trailer in {p}"
+    blk = raw[-16384:]
+    assert blk[:16] == b"ES_D2O_CFG_V1\x00\x00\x00", f"Invalid trailer magic in {p}"
+    ver, flg, plen, stored_crc = struct.unpack_from("<IIII", blk, 16)
+    assert ver == 1 and (flg & 1) == 1 and plen <= 16351, f"Unexpected default trailer in {p}"
+    calc_crc = zlib.crc32(blk[16:28] + blk[32:32 + plen]) & 0xffffffff
+    assert calc_crc == stored_crc, f"Trailer CRC mismatch in {p}"
+    assert blk[-1] == ord("\n"), f"Missing trailing newline sentinel in {p}"
+
+# 10. Verify bundled LKM manifest & SHA-256 integrity whenever module/lkm/*.ko are present
 import hashlib
 lkm_kos = sorted(glob.glob("module/lkm/*_kernelsu.ko"))
 if lkm_kos:
@@ -597,6 +612,73 @@ lkm_prune_unused "$LKM_DIR"
 # L7: auto_uid_hide_sync pushes installed hidden UIDs when enhanced kernel active
 ENABLE_LKM_UID_HIDE=1 FAKE_UH_SUP=1 auto_uid_hide_sync
 [ "$_UIDHIDE_ACTIVE" = 1 ] && grep -qx "10202" "$TMP/synced_uids.txt" && grep -qx "10299" "$TMP/synced_uids.txt"
+
+# M. Vector dex2oat-guard scope sync, WAL DB read & tainted non-scoped ODEX cleanup
+_HOST_CC=""
+command -v cc >/dev/null 2>&1 && _HOST_CC="cc"
+[ -n "$_HOST_CC" ] || { command -v clang >/dev/null 2>&1 && _HOST_CC="clang"; }
+if [ -n "$_HOST_CC" ]; then
+    "$_HOST_CC" -Os -Wall -Wextra -Werror "$MODDIR_ORIG/../tools/dex2oat-ctl.c" -ldl -o "$TMP/dex2oat-ctl-host"
+    mkdir -p "$TMP/d2o_mod/plugins/vector/bin"
+    cp "$MODDIR_ORIG/plugins/vector/bin/dex2oat64" "$TMP/d2o_mod/plugins/vector/bin/dex2oat64"
+    cp "$MODDIR_ORIG/plugins/vector/bin/dex2oat32" "$TMP/d2o_mod/plugins/vector/bin/dex2oat32"
+    python3 - "$TMP" <<PYD2O
+import os, sqlite3, sys
+tmp = sys.argv[1]
+dbp = os.path.join(tmp, "vec_modules.db")
+con = sqlite3.connect(dbp)
+con.execute("PRAGMA journal_mode=WAL;")
+con.execute("CREATE TABLE modules (mid integer PRIMARY KEY AUTOINCREMENT, module_pkg_name text NOT NULL UNIQUE, apk_path text NOT NULL, enabled BOOLEAN DEFAULT 0, auto_include BOOLEAN DEFAULT 0);")
+con.execute("CREATE TABLE scope (mid integer, app_pkg_name text NOT NULL, user_id integer NOT NULL, PRIMARY KEY (mid, app_pkg_name, user_id));")
+con.execute("INSERT INTO modules (module_pkg_name, apk_path, enabled, auto_include) VALUES (\x27lspd\x27, \x27/x\x27, 1, 0);")
+con.execute("INSERT INTO modules (module_pkg_name, apk_path, enabled, auto_include) VALUES (\x27org.frknkrc44.hma_oss\x27, \x27/hma.apk\x27, 1, 0);")
+con.execute("INSERT INTO modules (module_pkg_name, apk_path, enabled, auto_include) VALUES (\x27com.example.xmod\x27, \x27/xmod.apk\x27, 1, 0);")
+con.execute("INSERT INTO modules (module_pkg_name, apk_path, enabled, auto_include) VALUES (\x27com.disabled.mod\x27, \x27/d.apk\x27, 0, 1);")
+con.execute("INSERT INTO scope (mid, app_pkg_name, user_id) VALUES (2, \x27system\x27, 0);")
+con.execute("INSERT INTO scope (mid, app_pkg_name, user_id) VALUES (3, \x27com.tencent.mm\x27, 0);")
+con.commit()
+con.execute("PRAGMA wal_autocheckpoint=0;")
+con.execute("INSERT INTO scope (mid, app_pkg_name, user_id) VALUES (3, \x27tv.danmaku.bili\x27, 0);")
+con.commit()
+con.close()
+for rel, blob in [
+    ("~~aB-1==/com.eltavine.duckdetector-xY-z_2==/oat/arm64/base.odex", b"\x7fELF" + b"\x00"*16384 + b"dex2oat-cmdline\x00--inline-max-code-units=0\x00"),
+    ("~~aB-1==/com.clean.bank-99==/oat/arm64/base.odex", b"\x7fELF" + b"\x00"*16384 + b"dex2oat-cmdline\x00--compiler-filter=speed-profile\x00"),
+    ("~~aB-1==/com.tencent.mm-ab-cd==/oat/arm64/base.odex", b"\x7fELF" + b"\x00"*16384 + b"dex2oat-cmdline\x00--inline-max-code-units=0\x00"),
+]:
+    fp = os.path.join(tmp, "d2o_apps", rel)
+    os.makedirs(os.path.dirname(fp), exist_ok=True)
+    open(fp, "wb").write(blob)
+PYD2O
+    cat > "$TMP/fake_cmd" <<EOF
+#!/bin/sh
+printf "%s\n" "\$*" >> "$TMP/cmd_calls.log"
+EOF
+    chmod +x "$TMP/fake_cmd"
+    _MODDIR_SAVE="$MODDIR"
+    MODDIR="$TMP/d2o_mod"
+    DEX2OAT_CTL_BIN="$TMP/dex2oat-ctl-host"
+    VECTOR_DB_FILE="$TMP/vec_modules.db"
+    ENABLE_ZYGISK=1; ENABLE_VECTOR=1; VECTOR_DEX2OAT_GUARD=1
+    auto_dex2oat_sync
+    [ "$_DEX2OAT_SYNCED" = 1 ] && [ "$_DEX2OAT_SCOPE_CNT" = 2 ] && [ "$_DEX2OAT_ALL_APPS" = 0 ]
+    [ "$(cat "$DATA_DIR/.dex2oat_scope_cnt")" = "2" ]
+    [ "$("$DEX2OAT_CTL_BIN" check-path "$MODDIR/plugins/vector/bin/dex2oat64" "/data/app/~~aB-1==/com.eltavine.duckdetector-xY-z_2==/base.apk")" = "passthrough:com.eltavine.duckdetector" ]
+    [ "$("$DEX2OAT_CTL_BIN" check-path "$MODDIR/plugins/vector/bin/dex2oat64" "/data/app/~~aB-1==/com.tencent.mm-ab-cd==/base.apk")" = "deinline" ]
+    [ "$("$DEX2OAT_CTL_BIN" check-path "$MODDIR/plugins/vector/bin/dex2oat64" "/data/app/~~aB-1==/tv.danmaku.bili-11==/base.apk")" = "deinline" ]
+    [ "$("$DEX2OAT_CTL_BIN" check-path "$MODDIR/plugins/vector/bin/dex2oat64" "/system/framework/services.jar")" = "deinline" ]
+    ENVSHIELD_CMD_BIN="$TMP/fake_cmd" ENVSHIELD_DATA_APP_DIR="$TMP/d2o_apps" auto_dex2oat_clean
+    [ "$_DEX2OAT_CLEANED_CNT" = 1 ]
+    grep -qx "package compile --reset com.eltavine.duckdetector" "$TMP/cmd_calls.log"
+    ! grep -q "com.tencent.mm" "$TMP/cmd_calls.log"
+    ! grep -q "com.clean.bank" "$TMP/cmd_calls.log"
+    # Verify auto_include=1 safe fallback
+    python3 -c "import sqlite3; c=sqlite3.connect(\"$TMP/vec_modules.db\"); c.execute(\"UPDATE modules SET enabled=1 WHERE module_pkg_name=\x27com.disabled.mod\x27\"); c.commit(); c.close()"
+    auto_dex2oat_sync
+    [ "$_DEX2OAT_ALL_APPS" = 1 ]
+    [ "$("$DEX2OAT_CTL_BIN" check-path "$MODDIR/plugins/vector/bin/dex2oat64" "/data/app/~~aB-1==/com.eltavine.duckdetector-xY-z_2==/base.apk")" = "deinline" ]
+    MODDIR="$_MODDIR_SAVE"
+fi
 echo "  ✓ All isolated unit tests passed"
 ' || _ut_rc=$?
 if [ -n "$_UT_TMP" ] && [ -d "$_UT_TMP" ]; then

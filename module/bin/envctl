@@ -218,6 +218,8 @@ _probe_runtime() {
     _hma_mode="none"; read_val _hma_mode "$DATA_DIR/.hma_mode" || _hma_mode="none"
     _hma_scnt=0; read_int _hma_scnt "$DATA_DIR/.hma_scope_cnt" || _hma_scnt=0
     _vec_mgr=0; [ -d /data/user/0/org.matrix.vector.manager ] && _vec_mgr=1
+    _d2o_scnt=0; read_int _d2o_scnt "$DATA_DIR/.dex2oat_scope_cnt" || _d2o_scnt=0
+    _d2o_all=0;  read_int _d2o_all "$DATA_DIR/.dex2oat_all_apps" || _d2o_all=0
     _reboot=0;  [ -f "$DATA_DIR/.reboot_pending" ] && _reboot=1
 
     if [ "$_p_fast" = 0 ]; then
@@ -338,6 +340,7 @@ _emit_status_json() {
     _set_bool _b_pif     "$_pif_configured"
     _set_bool _b_hma_mgr "$_hma_mgr"
     _set_bool _b_vec_mgr "$_vec_mgr"
+    _set_bool _b_d2o_all "$_d2o_all"
     _set_bool _b_lk_el   "$_lkm_eligible"
     _set_bool _b_lk_res  "$_lkm_can_restore"
     _set_bool _b_lk_sup  "$_lkm_supported"
@@ -361,18 +364,18 @@ _emit_status_json() {
         "$_e_lk_kmi" "$_e_lk_part" "$_e_lk_tag" "$_e_lk_rsn")
 
     if [ "$_fast" = 1 ]; then
-        printf '{"fast":true,"preset":"%s","system":{"reboot_pending":%s},"config":{"ENABLE_ZYGISK":"%s","ENABLE_SUSFS":"%s","ENABLE_NOHELLO":"%s","ENABLE_PROPS":"%s","ENABLE_TEESIM":"%s","ENABLE_PIF":"%s","ENABLE_HMA":"%s","ENABLE_VECTOR":"%s","AUTO_HMA_CONFIG":"%s","AUTO_PIF_FETCH":"%s","AUTO_TEESIM_SCOPE":"%s","ENABLE_LKM_UID_HIDE":"%s","SUSFS_HIDE_MOUNTS":"%s","SUSFS_TRY_UMOUNT":"%s","SUSFS_HIDE_LOOPS":"%s","SUSFS_AVC_SPOOF":"%s","SUSFS_SPOOF_CMDLINE":"%s","SUSFS_SPOOF_UNAME":"%s","SUSFS_UNAME_RELEASE":"%s","SUSFS_UNAME_VERSION":"%s","PROPS_DEL_VERITY_ERR":"%s","PROPS_HIDE_SELINUX_PERMISSIVE":"%s"},"runtime":{"zygisk_state":"%s","zygisk_modules":%s,"susfs_active":%s,"susfs_version":"%s","nohello_effective":%s,"boot_hash_set":%s,"teesim_keybox":%s,"teesim_config":%s,"teesim_apps":%s,"pif_configured":%s,"pif_model":"%s","pif_patch":"%s","pif_spoof_provider":"%s","hma_manager_installed":%s,"hma_mode":"%s","hma_scope_count":%s,"vector_manager_installed":%s,"lkm_patch":%s},"doctor":{"conflicts":[%s],"warnings":[%s],"infos":[%s]}}' \
+        printf '{"fast":true,"preset":"%s","system":{"reboot_pending":%s},"config":{"ENABLE_ZYGISK":"%s","ENABLE_SUSFS":"%s","ENABLE_NOHELLO":"%s","ENABLE_PROPS":"%s","ENABLE_TEESIM":"%s","ENABLE_PIF":"%s","ENABLE_HMA":"%s","ENABLE_VECTOR":"%s","AUTO_HMA_CONFIG":"%s","AUTO_PIF_FETCH":"%s","AUTO_TEESIM_SCOPE":"%s","ENABLE_LKM_UID_HIDE":"%s","VECTOR_DEX2OAT_GUARD":"%s","SUSFS_HIDE_MOUNTS":"%s","SUSFS_TRY_UMOUNT":"%s","SUSFS_HIDE_LOOPS":"%s","SUSFS_AVC_SPOOF":"%s","SUSFS_SPOOF_CMDLINE":"%s","SUSFS_SPOOF_UNAME":"%s","SUSFS_UNAME_RELEASE":"%s","SUSFS_UNAME_VERSION":"%s","PROPS_DEL_VERITY_ERR":"%s","PROPS_HIDE_SELINUX_PERMISSIVE":"%s"},"runtime":{"zygisk_state":"%s","zygisk_modules":%s,"susfs_active":%s,"susfs_version":"%s","nohello_effective":%s,"boot_hash_set":%s,"teesim_keybox":%s,"teesim_config":%s,"teesim_apps":%s,"pif_configured":%s,"pif_model":"%s","pif_patch":"%s","pif_spoof_provider":"%s","hma_manager_installed":%s,"hma_mode":"%s","hma_scope_count":%s,"vector_manager_installed":%s,"dex2oat_scope_count":%s,"dex2oat_all_apps":%s,"lkm_patch":%s},"doctor":{"conflicts":[%s],"warnings":[%s],"infos":[%s]}}' \
             "$_preset" "$_b_reboot" \
             "$ENABLE_ZYGISK" "$ENABLE_SUSFS" "$ENABLE_NOHELLO" "$ENABLE_PROPS" \
             "$ENABLE_TEESIM" "$ENABLE_PIF" "$ENABLE_HMA" "$ENABLE_VECTOR" \
-            "$AUTO_HMA_CONFIG" "$AUTO_PIF_FETCH" "$AUTO_TEESIM_SCOPE" "$ENABLE_LKM_UID_HIDE" \
+            "$AUTO_HMA_CONFIG" "$AUTO_PIF_FETCH" "$AUTO_TEESIM_SCOPE" "$ENABLE_LKM_UID_HIDE" "$VECTOR_DEX2OAT_GUARD" \
             "$SUSFS_HIDE_MOUNTS" "$SUSFS_TRY_UMOUNT" "$SUSFS_HIDE_LOOPS" "$SUSFS_AVC_SPOOF" \
             "$SUSFS_SPOOF_CMDLINE" "$SUSFS_SPOOF_UNAME" "$_e_urel" "$_e_uver" \
             "$PROPS_DEL_VERITY_ERR" "$PROPS_HIDE_SELINUX_PERMISSIVE" \
             "$_zt" "$_zmods_json" "$_b_sus" "$_e_sver" "$_b_nh" "$_b_bh" \
             "$_b_ts_kb" "$_b_ts_cfg" "$_ts_apps_json" \
             "$_b_pif" "$_e_pmod" "$_e_ppat" "$_e_psp" \
-            "$_b_hma_mgr" "$_e_hmode" "${_hma_scnt:-0}" "$_b_vec_mgr" "$_lkm_json" \
+            "$_b_hma_mgr" "$_e_hmode" "${_hma_scnt:-0}" "$_b_vec_mgr" "${_d2o_scnt:-0}" "$_b_d2o_all" "$_lkm_json" \
             "$_conf_arr" "$_warn_arr" "$_info_arr"
         return 0
     fi
@@ -396,19 +399,19 @@ _emit_status_json() {
     json_esc _e_vb   "$_prop_vb_state"
     json_esc _e_vbl  "$_prop_vb_lock"
 
-    printf '{"fast":false,"preset":"%s","module":{"id":"%s","version":"%s"},"system":{"kernel":"%s","selinux":"%s","vb_state":"%s","vb_lock":"%s","adb_mode":"%s","reboot_pending":%s},"config":{"ENABLE_ZYGISK":"%s","ENABLE_SUSFS":"%s","ENABLE_NOHELLO":"%s","ENABLE_PROPS":"%s","ENABLE_TEESIM":"%s","ENABLE_PIF":"%s","ENABLE_HMA":"%s","ENABLE_VECTOR":"%s","AUTO_HMA_CONFIG":"%s","AUTO_PIF_FETCH":"%s","AUTO_TEESIM_SCOPE":"%s","ENABLE_LKM_UID_HIDE":"%s","SUSFS_HIDE_MOUNTS":"%s","SUSFS_TRY_UMOUNT":"%s","SUSFS_HIDE_LOOPS":"%s","SUSFS_AVC_SPOOF":"%s","SUSFS_SPOOF_CMDLINE":"%s","SUSFS_SPOOF_UNAME":"%s","SUSFS_UNAME_RELEASE":"%s","SUSFS_UNAME_VERSION":"%s","PROPS_DEL_VERITY_ERR":"%s","PROPS_HIDE_SELINUX_PERMISSIVE":"%s"},"runtime":{"zygisk_state":"%s","zygisk_modules":%s,"susfs_active":%s,"susfs_version":"%s","nohello_effective":%s,"boot_hash_set":%s,"teesim_running":%s,"teesim_keybox":%s,"teesim_config":%s,"teesim_apps":%s,"pif_configured":%s,"pif_model":"%s","pif_patch":"%s","pif_spoof_provider":"%s","hma_running":%s,"hma_manager_installed":%s,"hma_mode":"%s","hma_scope_count":%s,"risky_apps":%s,"vector_running":%s,"vector_manager_installed":%s,"lkm_patch":%s},"doctor":{"conflicts":[%s],"warnings":[%s],"infos":[%s]}}' \
+    printf '{"fast":false,"preset":"%s","module":{"id":"%s","version":"%s"},"system":{"kernel":"%s","selinux":"%s","vb_state":"%s","vb_lock":"%s","adb_mode":"%s","reboot_pending":%s},"config":{"ENABLE_ZYGISK":"%s","ENABLE_SUSFS":"%s","ENABLE_NOHELLO":"%s","ENABLE_PROPS":"%s","ENABLE_TEESIM":"%s","ENABLE_PIF":"%s","ENABLE_HMA":"%s","ENABLE_VECTOR":"%s","AUTO_HMA_CONFIG":"%s","AUTO_PIF_FETCH":"%s","AUTO_TEESIM_SCOPE":"%s","ENABLE_LKM_UID_HIDE":"%s","VECTOR_DEX2OAT_GUARD":"%s","SUSFS_HIDE_MOUNTS":"%s","SUSFS_TRY_UMOUNT":"%s","SUSFS_HIDE_LOOPS":"%s","SUSFS_AVC_SPOOF":"%s","SUSFS_SPOOF_CMDLINE":"%s","SUSFS_SPOOF_UNAME":"%s","SUSFS_UNAME_RELEASE":"%s","SUSFS_UNAME_VERSION":"%s","PROPS_DEL_VERITY_ERR":"%s","PROPS_HIDE_SELINUX_PERMISSIVE":"%s"},"runtime":{"zygisk_state":"%s","zygisk_modules":%s,"susfs_active":%s,"susfs_version":"%s","nohello_effective":%s,"boot_hash_set":%s,"teesim_running":%s,"teesim_keybox":%s,"teesim_config":%s,"teesim_apps":%s,"pif_configured":%s,"pif_model":"%s","pif_patch":"%s","pif_spoof_provider":"%s","hma_running":%s,"hma_manager_installed":%s,"hma_mode":"%s","hma_scope_count":%s,"risky_apps":%s,"vector_running":%s,"vector_manager_installed":%s,"dex2oat_scope_count":%s,"dex2oat_all_apps":%s,"lkm_patch":%s},"doctor":{"conflicts":[%s],"warnings":[%s],"infos":[%s]}}' \
         "$_preset" "$_e_mid" "$_e_mver" \
         "$_e_kern" "$_e_sel" "$_e_vb" "$_e_vbl" "$_prop_adb_mode" "$_b_reboot" \
         "$ENABLE_ZYGISK" "$ENABLE_SUSFS" "$ENABLE_NOHELLO" "$ENABLE_PROPS" \
         "$ENABLE_TEESIM" "$ENABLE_PIF" "$ENABLE_HMA" "$ENABLE_VECTOR" \
-        "$AUTO_HMA_CONFIG" "$AUTO_PIF_FETCH" "$AUTO_TEESIM_SCOPE" "$ENABLE_LKM_UID_HIDE" \
+        "$AUTO_HMA_CONFIG" "$AUTO_PIF_FETCH" "$AUTO_TEESIM_SCOPE" "$ENABLE_LKM_UID_HIDE" "$VECTOR_DEX2OAT_GUARD" \
         "$SUSFS_HIDE_MOUNTS" "$SUSFS_TRY_UMOUNT" "$SUSFS_HIDE_LOOPS" "$SUSFS_AVC_SPOOF" \
         "$SUSFS_SPOOF_CMDLINE" "$SUSFS_SPOOF_UNAME" "$_e_urel" "$_e_uver" \
         "$PROPS_DEL_VERITY_ERR" "$PROPS_HIDE_SELINUX_PERMISSIVE" \
         "$_zt" "$_zmods_json" "$_b_sus" "$_e_sver" "$_b_nh" "$_b_bh" \
         "$_b_ts_run" "$_b_ts_kb" "$_b_ts_cfg" "$_ts_apps_json" \
         "$_b_pif" "$_e_pmod" "$_e_ppat" "$_e_psp" \
-        "$_b_hma_run" "$_b_hma_mgr" "$_e_hmode" "${_hma_scnt:-0}" "$_risky_json" "$_b_vec_run" "$_b_vec_mgr" "$_lkm_json" \
+        "$_b_hma_run" "$_b_hma_mgr" "$_e_hmode" "${_hma_scnt:-0}" "$_risky_json" "$_b_vec_run" "$_b_vec_mgr" "${_d2o_scnt:-0}" "$_b_d2o_all" "$_lkm_json" \
         "$_conf_arr" "$_warn_arr" "$_info_arr"
 }
 
@@ -451,7 +454,7 @@ cmd_preset() {
         reset)
             cfg_set ENABLE_ZYGISK 1 ENABLE_SUSFS auto ENABLE_NOHELLO auto ENABLE_PROPS 1 \
                     ENABLE_TEESIM 1 ENABLE_PIF 1 ENABLE_HMA 1 ENABLE_VECTOR 1 \
-                    AUTO_HMA_CONFIG 1 AUTO_PIF_FETCH 1 AUTO_TEESIM_SCOPE 1 \
+                    AUTO_HMA_CONFIG 1 AUTO_PIF_FETCH 1 AUTO_TEESIM_SCOPE 1 VECTOR_DEX2OAT_GUARD 1 \
                     SUSFS_HIDE_MOUNTS 1 SUSFS_TRY_UMOUNT 1 SUSFS_HIDE_LOOPS 1 SUSFS_AVC_SPOOF 1 \
                     SUSFS_SPOOF_CMDLINE 1 SUSFS_SPOOF_UNAME auto SUSFS_UNAME_RELEASE default SUSFS_UNAME_VERSION default \
                     PROPS_DEL_VERITY_ERR 1 PROPS_HIDE_SELINUX_PERMISSIVE 1 || _fail "恢复默认失败"
@@ -502,7 +505,7 @@ cmd_set() {
         for _arg in "$@"; do
             if [ $((_idx & 1)) -eq 1 ]; then
                 case "$_arg" in
-                    AUTO_HMA_CONFIG|AUTO_PIF_FETCH|AUTO_TEESIM_SCOPE|ENABLE_LKM_UID_HIDE) ;;
+                    AUTO_HMA_CONFIG|AUTO_PIF_FETCH|AUTO_TEESIM_SCOPE|ENABLE_LKM_UID_HIDE|VECTOR_DEX2OAT_GUARD) ;;
                     *) _need_reboot=1 ;;
                 esac
             fi
@@ -511,6 +514,7 @@ cmd_set() {
         plugins_sync_flags
         _hma_reloaded=0
         _uid_toggled=0
+        _d2o_toggled=0
         case " $* " in
             *" AUTO_HMA_CONFIG "*|*" ENABLE_HMA "*|*" ENABLE_ZYGISK "*)
                 . "$MODDIR/scripts/auto.sh"
@@ -524,12 +528,29 @@ cmd_set() {
                 auto_uid_hide_sync || true
                 _uid_toggled=1 ;;
         esac
+        case " $* " in
+            *" VECTOR_DEX2OAT_GUARD "*)
+                . "$MODDIR/scripts/auto.sh"
+                auto_dex2oat_sync || true
+                [ "$VECTOR_DEX2OAT_GUARD" = 1 ] && { auto_dex2oat_clean || true; }
+                _d2o_toggled=1 ;;
+        esac
         ksu_update_desc
         if [ "$_need_reboot" = 1 ]; then
             : > "$DATA_DIR/.reboot_pending" 2>/dev/null || true
             _ok_reply "配置已保存（重启设备后生效）" fast
         elif [ "$_uid_toggled" = 1 ]; then
             _ok_reply "内核 UID 隐藏开关已实时生效" fast
+        elif [ "$_d2o_toggled" = 1 ]; then
+            if [ "$VECTOR_DEX2OAT_GUARD" = 1 ]; then
+                if [ "${_DEX2OAT_CLEANED_CNT:-0}" -gt 0 ]; then
+                    _ok_reply "已开启纯净编译，并清理 ${_DEX2OAT_CLEANED_CNT} 个残留 ODEX" fast
+                else
+                    _ok_reply "已开启非作用域应用纯净编译（实时生效）" fast
+                fi
+            else
+                _ok_reply "已关闭纯净编译，恢复 Vector 默认行为" fast
+            fi
         elif [ "$_hma_reloaded" = 1 ]; then
             _ok_reply "配置已保存，HMA 规则已热重载生效" fast
         else

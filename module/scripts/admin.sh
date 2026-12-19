@@ -65,6 +65,13 @@ cmd_status() {
         elif [ "$_vec_run" = 1 ]; then _vc="运行中"
         else _vc="已启用（守护未运行）"
         fi
+        if [ "$ENABLE_ZYGISK" = 1 ] && [ "${VECTOR_DEX2OAT_GUARD:-1}" = 1 ]; then
+            if [ "${_d2o_all:-0}" = 1 ]; then
+                _vc="$_vc · 纯净编译回退（全量作用域）"
+            else
+                _vc="$_vc · 纯净编译 (${_d2o_scnt:-0} 作用域)"
+            fi
+        fi
     fi
 
     case "$_prop_adb_mode" in
@@ -133,6 +140,21 @@ cmd_hma_sync() {
             . "$MODDIR/scripts/plugins.sh"
             plugins_reload_daemons
             _hs_add "密钥证明范围（已重载）"
+        fi
+    fi
+
+    # 4. Vector dex2oat scope guard + tainted non-scoped ODEX cleanup
+    if [ "$ENABLE_ZYGISK" = 1 ] && [ "$ENABLE_VECTOR" = 1 ]; then
+        auto_dex2oat_sync || true
+        if [ "${VECTOR_DEX2OAT_GUARD:-1}" = 1 ]; then
+            auto_dex2oat_clean || true
+            if [ "${_DEX2OAT_CLEANED_CNT:-0}" -gt 0 ]; then
+                _hs_add "纯净编译（清理 ${_DEX2OAT_CLEANED_CNT} 个残留 ODEX）"
+            elif [ "${_DEX2OAT_ALL_APPS:-0}" = 1 ]; then
+                _hs_add "纯净编译（全量作用域回退）"
+            elif [ "${_DEX2OAT_SYNCED:-0}" = 1 ]; then
+                _hs_add "纯净编译（${_DEX2OAT_SCOPE_CNT} 个作用域）"
+            fi
         fi
     fi
 

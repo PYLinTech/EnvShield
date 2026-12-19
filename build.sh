@@ -26,6 +26,7 @@ for req in \
     module/sepolicy.rule \
     module/bin/envctl \
     module/bin/ksu-uidctl \
+    module/bin/dex2oat-ctl \
     module/scripts/core.sh \
     module/scripts/admin.sh \
     module/scripts/auto.sh \

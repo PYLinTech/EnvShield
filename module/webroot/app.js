@@ -494,7 +494,7 @@
     const teeReady = config.ENABLE_TEESIM === "1";
     const lkm = runtime.lkm_patch || {};
     const lkmActive = Boolean(lkm.supported && lkm.enabled && lkm.hook_active);
-    const syncReady = hmaEnabled || lkmActive || (teeReady && config.AUTO_TEESIM_SCOPE === "1");
+    const syncReady = hmaEnabled || lkmActive || (teeReady && config.AUTO_TEESIM_SCOPE === "1") || (vecReady && config.VECTOR_DEX2OAT_GUARD !== "0");
     let syncSub = "已停用";
     if (syncReady) {
       if (hmaEnabled && lkmActive) syncSub = `HMA ${runtime.hma_scope_count || 0} · 内核 ${lkm.hidden_count || 0} 项`;
@@ -1015,12 +1015,19 @@
         </div>`;
     } else if (id === "vector") {
       const vecOn = config.ENABLE_ZYGISK === "1" && config.ENABLE_VECTOR === "1";
+      const d2oOn = config.VECTOR_DEX2OAT_GUARD !== "0";
+      const d2oSub = !d2oOn
+        ? "已关闭，按 Vector 默认策略对所有应用禁用内联"
+        : (runtime.dex2oat_all_apps
+          ? "检测到含自动纳入模块，当前暂不跳过内联限制"
+          : `仅对系统框架与 ${runtime.dex2oat_scope_count || 0} 个作用域应用禁用内联，其余保持原厂 ODEX`);
       titleEl.textContent = "Vector 框架";
       subEl.textContent = vecOn
         ? (runtime.vector_running ? "运行中" : "未运行")
         : "已停用";
       bodyEl.innerHTML = `
         <div class="group">
+          ${switchRow("VECTOR_DEX2OAT_GUARD", "非作用域应用纯净编译", d2oSub, d2oOn)}
           <div class="item">
             <div class="copy">
               <div class="title">独立管理应用</div>

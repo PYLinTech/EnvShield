@@ -120,16 +120,18 @@ jobs:
           cat module/lkm/manifest.env
           ls -lh module/lkm/
 
-      - name: Setup Android NDK & rebuild ksu-uidctl
+      - name: Setup Android NDK & rebuild native helpers
         uses: nttld/setup-ndk@v1
         id: ndk
         with:
           ndk-version: r27c
 
-      - name: Build ksu-uidctl
+      - name: Build ksu-uidctl & Vector dex2oat guard
         env:
           NDK: ${{ steps.ndk.outputs.ndk-path }}
-        run: sh ./scripts/build-uidctl.sh
+        run: |
+          sh ./scripts/build-uidctl.sh
+          sh ./scripts/build-dex2oat.sh
 
       - name: Run full verification suite
         run: sh ./scripts/verify.sh
