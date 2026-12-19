@@ -336,7 +336,7 @@ jobs:
           set -eu
           cp -f module/plugins/vector/daemon .tmp-vector-daemon.sh
           cp -f module/plugins/vector/module.prop .tmp-vector-module.prop
-          for f in daemon.apk manager.apk cli; do
+          for f in daemon.apk manager.apk; do
             if [ -f ".tmp-vector/$f" ]; then
               cp -f ".tmp-vector/$f" "module/plugins/vector/$f"
             fi

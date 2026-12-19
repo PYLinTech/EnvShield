@@ -80,6 +80,7 @@ allow zygote magisk lnk_file read
 allow zygote magisk memfd_file { getattr read write map execute }
 allow zygote tmpfs file *
 allow zygote appdomain_tmpfs file *
+allow system_server system_server process execmem
 allow init init unix_dgram_socket sendto
 EOF
             if [ "$_has_tango" = 1 ]; then
@@ -108,19 +109,25 @@ EOF
         if [ "$ENABLE_ZYGISK" = 1 ] && [ "$ENABLE_VECTOR" = 1 ]; then
             cat <<'EOF'
 
-# ── Vector (LSPosed / dex2oat) ───────────────────────────────────────────────
-allow system_server system_server process execmem
+# ── Vector (LSPosed / artd injection via ZN API) ─────────────────────────────
 allow dex2oat dex2oat_exec file { read open getattr execute_no_trans }
 allow dex2oat system_linker_exec file execute_no_trans
 allow shell shell dir write
 type xposed_file file_type
 typeattribute xposed_file mlstrustedobject
-allow { dex2oat installd isolated_app shell } xposed_file { file dir } *
+allow { dex2oat installd isolated_app shell artd } xposed_file { file dir } *
+allow { dex2oat installd artd } adb_data_file file { open read getattr map execute }
+allow { dex2oat installd artd } adb_data_file dir search
 allow dex2oat { unlabeled tmpfs } file *
 allow zygote dex2oat unix_stream_socket *
+allow artd dex2oat process2 nosuid_transition
+allow installd dex2oat process2 nosuid_transition
+allow artd artd process execmem
+allow installd installd process execmem
 type xposed_data file_type
 typeattribute xposed_data mlstrustedobject
 allow * xposed_data { file dir } *
+allow system_server default_android_service service_manager find
 EOF
         fi
 
@@ -260,11 +267,17 @@ _plugins_launch_vector() {
     (
         cd "$MODDIR/plugins/vector" || exit 1
         if command -v unshare >/dev/null 2>&1; then
-            ENVSHIELD_VECTOR_ISOLATED=1 exec unshare --propagation slave -m "$MODDIR/plugins/vector/daemon" --system-server-max-retry=3
+            exec unshare -m /system/bin/sh -c '
+                mount -o rslave none / 2>/dev/null || true
+                ENVSHIELD_VECTOR_ISOLATED=1 exec "$0" "$@"
+            ' "$MODDIR/plugins/vector/daemon"
         elif [ -x /data/adb/ksu/bin/busybox ] && /data/adb/ksu/bin/busybox unshare --help >/dev/null 2>&1; then
-            ENVSHIELD_VECTOR_ISOLATED=1 exec /data/adb/ksu/bin/busybox unshare --propagation slave -m "$MODDIR/plugins/vector/daemon" --system-server-max-retry=3
+            exec /data/adb/ksu/bin/busybox unshare -m /system/bin/sh -c '
+                mount -o rslave none / 2>/dev/null || true
+                ENVSHIELD_VECTOR_ISOLATED=1 exec "$0" "$@"
+            ' "$MODDIR/plugins/vector/daemon"
         else
-            ENVSHIELD_VECTOR_ISOLATED=0 exec "$MODDIR/plugins/vector/daemon" --system-server-max-retry=3
+            ENVSHIELD_VECTOR_ISOLATED=0 exec "$MODDIR/plugins/vector/daemon"
         fi
     ) </dev/null >/dev/null 2>&1 &
     printf '%d\n' "$!" > "$DATA_DIR/vector.pid"

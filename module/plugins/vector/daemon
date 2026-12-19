@@ -1,9 +1,13 @@
 #!/system/bin/sh
-# EnvShield — Vector v2.2 (LSPosed) Isolated Mount-Namespace Daemon Launcher
+# EnvShield — Vector Isolated Mount-Namespace Daemon Launcher
 DIR=${0%/*}
+cd "$DIR" || exit 1
 
 if [ "${ENVSHIELD_VECTOR_ISOLATED:-0}" = 1 ]; then
-    mount tmpfs -t tmpfs /data/resource-cache >/dev/null 2>&1 || true
+    _rc_dir="$DIR/.resource-cache"
+    mkdir -p "$_rc_dir" 2>/dev/null || true
+    rm -f "$_rc_dir"/* 2>/dev/null || true
+    mount -o bind "$_rc_dir" /data/resource-cache >/dev/null 2>&1 || true
 fi
 
 _n=0
