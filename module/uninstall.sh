@@ -9,7 +9,6 @@ export MODDIR
 . "$MODDIR/scripts/plugins.sh"
 
 [ -x "$MODDIR/bin/zygisk-ptrace64" ] && "$MODDIR/bin/zygisk-ptrace64" ctl exit >/dev/null 2>&1 || true
-[ -x "$MODDIR/bin/zygisk-ptrace32" ] && "$MODDIR/bin/zygisk-ptrace32" ctl exit >/dev/null 2>&1 || true
 plugins_stop_daemons
 
 # Remove EnvShield auto-generated HMA config only if untouched by user

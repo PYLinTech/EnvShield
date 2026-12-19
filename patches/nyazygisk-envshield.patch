@@ -1,0 +1,165 @@
+diff --git a/loader/src/ptracer/monitor_impl.cpp b/loader/src/ptracer/monitor_impl.cpp
+index 7bc809f..b4ef2a8 100644
+--- a/loader/src/ptracer/monitor_impl.cpp
++++ b/loader/src/ptracer/monitor_impl.cpp
+@@ -254,38 +254,7 @@ void AppMonitor::update_status() {
+     if (!atomic_write_file(prop_path_, installed_status)) {
+         LOGE("Failed to write runtime module.prop: %s", prop_path_.c_str());
+     }
+-
+-    const auto module_prop = get_module_dir() + "/module.prop";
+-    bool should_write_installed_prop = true;
+-    if (initial_version_code_ >= 0) {
+-        auto cur_file = xopen_file(module_prop.c_str(), "r");
+-        if (cur_file != nullptr) {
+-            file_readline(false, cur_file.get(), [&](std::string_view line_view) -> bool {
+-                if (line_view.starts_with("versionCode=")) {
+-                    std::string code_str(line_view.substr(12));
+-                    while (!code_str.empty() && (code_str.back() == '\r' || code_str.back() == '\n' ||
+-                                                 code_str.back() == ' ' || code_str.back() == '\t')) {
+-                        code_str.pop_back();
+-                    }
+-                    char *end_ptr = nullptr;
+-                    long disk_code = strtol(code_str.c_str(), &end_ptr, 10);
+-                    if (end_ptr != code_str.c_str() && disk_code > initial_version_code_) {
+-                        LOGI("module.prop updated by external installer (disk: %ld > memory: %ld); skip overwriting",
+-                             disk_code, initial_version_code_);
+-                        should_write_installed_prop = false;
+-                        return false;
+-                    }
+-                }
+-                return true;
+-            });
+-        }
+-    }
+-
+-    if (should_write_installed_prop) {
+-        if (!atomic_write_file(module_prop, runtime_status)) {
+-            LOGE("Failed to write installed module.prop: %s", module_prop.c_str());
+-        }
+-    }
++    // EnvShield manages its own module.prop description via ksud override.description.
+ }
+ 
+ bool AppMonitor::load_status_metadata() {
+diff --git a/zygiskd/src/zygiskd.rs b/zygiskd/src/zygiskd.rs
+index 4daf11a..7e63e51 100644
+--- a/zygiskd/src/zygiskd.rs
++++ b/zygiskd/src/zygiskd.rs
+@@ -506,8 +506,8 @@ fn send_startup_info(modules: &[Module]) -> Result<()> {
+             }
+ 
+             // Scan for Zygisk Next modules (zn_modules.txt)
+-            if let Ok(dir) = fs::read_dir(constants::PATH_MODULES_DIR) {
+-                for entry in dir.flatten() {
++            {
++                for entry in read_module_entries() {
+                     let name = entry.file_name().into_string().unwrap_or_default();
+                     let zn_file = entry.path().join("zn_modules.txt");
+                     let disabled = entry.path().join("disable");
+@@ -574,29 +574,40 @@ fn get_arch() -> Result<&'static str> {
+     }
+ }
+ 
++const PATH_ENVSHIELD_PLUGINS: &str = "/data/adb/modules/envshield/plugins";
++
++fn read_module_entries() -> Vec<fs::DirEntry> {
++    let mut entries = Vec::new();
++    for root in [constants::PATH_MODULES_DIR, PATH_ENVSHIELD_PLUGINS] {
++        if let Ok(dir) = fs::read_dir(root) {
++            entries.extend(dir.flatten());
++        }
++    }
++    entries
++}
++
+ /// Scans the module directory, loads valid modules, and creates memfds for their libraries.
+ fn load_modules() -> Result<Vec<Module>> {
+     let arch = get_arch()?;
+     debug!("Daemon architecture: {arch}");
+ 
+     let mut modules = Vec::new();
+-    let dir = match fs::read_dir(constants::PATH_MODULES_DIR) {
+-        Ok(dir) => dir,
+-        // No module directory at all means no modules, which is the normal state on a
+-        // build with no root framework. Anything else is a failure to read a directory
+-        // that does exist, and must be reported rather than passed off as an empty set:
+-        // `refresh_modules` would otherwise retire every live module and call it success.
+-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+-            warn!("No module directory at {}", constants::PATH_MODULES_DIR);
+-            return Ok(modules);
+-        }
+-        Err(e) => {
+-            return Err(e)
+-                .with_context(|| format!("Failed to read {}", constants::PATH_MODULES_DIR));
++    let dir_entries = read_module_entries();
++    if dir_entries.is_empty() {
++        match fs::read_dir(constants::PATH_MODULES_DIR) {
++            Ok(_) => {}
++            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
++                warn!("No module directory at {}", constants::PATH_MODULES_DIR);
++                return Ok(modules);
++            }
++            Err(e) => {
++                return Err(e)
++                    .with_context(|| format!("Failed to read {}", constants::PATH_MODULES_DIR));
++            }
+         }
+-    };
++    }
+ 
+-    for entry in dir.flatten() {
++    for entry in dir_entries {
+         let name = entry.file_name().into_string().unwrap_or_default();
+         let so_path = entry.path().join(format!("zygisk/{arch}.so"));
+         let disabled_flag = entry.path().join("disable");
+@@ -888,10 +899,7 @@ fn handle_request_companion_socket(stream: &mut UnixStream, context: &AppContext
+ /// Verifies that `canonical_lib` is an active ZN module declared with `companion`
+ /// inside `/data/adb/modules/*/zn_modules.txt`. Prevents arbitrary `.so` loading as root.
+ fn is_allowed_zn_companion(canonical_lib: &Path) -> bool {
+-    let Ok(dir) = fs::read_dir(constants::PATH_MODULES_DIR) else {
+-        return false;
+-    };
+-    for entry in dir.flatten() {
++    for entry in read_module_entries() {
+         let mod_dir = entry.path();
+         if mod_dir.join("disable").exists() || mod_dir.join("remove").exists() {
+             continue;
+@@ -1234,7 +1242,12 @@ fn handle_get_module_dir(stream: &mut UnixStream, context: &AppContext) -> Resul
+     let index = stream.read_usize()?;
+     let modules = context.modules();
+     let module = module_at(&modules, index)?;
+-    let dir_path = format!("{}/{}", constants::PATH_MODULES_DIR, module.name);
++    let primary_path = format!("{}/{}", constants::PATH_MODULES_DIR, module.name);
++    let dir_path = if Path::new(&primary_path).is_dir() {
++        primary_path
++    } else {
++        format!("{}/{}", PATH_ENVSHIELD_PLUGINS, module.name)
++    };
+     let dir = fs::File::open(dir_path)?;
+     stream.send_fd(dir.as_raw_fd())?;
+     Ok(())
+@@ -1324,13 +1337,7 @@ fn scan_zn_modules_for_target(
+     use_memfd: bool,
+ ) -> Result<Vec<ZnPlanModule>> {
+     let mut results = Vec::new();
+-    let dir = match fs::read_dir(constants::PATH_MODULES_DIR) {
+-        Ok(d) => d,
+-        Err(e) => {
+-            warn!("Failed to read modules directory for ZN: {}", e);
+-            return Ok(results);
+-        }
+-    };
++    let dir_entries = read_module_entries();
+ 
+     let canon_proc = if process_path.is_empty() {
+         None
+@@ -1340,7 +1347,7 @@ fn scan_zn_modules_for_target(
+     let mut seen_libs = std::collections::HashSet::new();
+     let mut staged_idx = 0usize;
+ 
+-    for entry in dir.flatten() {
++    for entry in dir_entries {
+         let mod_dir = entry.path();
+         let disabled = mod_dir.join("disable");
+         let remove = mod_dir.join("remove");

@@ -9,15 +9,14 @@ The following third-party open-source components are bundled or compiled into
 EnvShield under their respective licenses. Verbatim license texts are archived
 in `THIRD_PARTY_LICENSES/`.
 
-1. ReZygisk (d856648)
-   - Upstream : https://github.com/PerformanC/ReZygisk
-   - License  : AGPL-3.0 (THIRD_PARTY_LICENSES/AGPL-3.0.txt)
-   - Files    : module/bin/zygiskd{64,32}, module/bin/zygisk-ptrace{64,32},
-                module/lib{64,}/libzygisk.so
-   - Changes  : Built from source with patches/rezygisk-envshield.patch,
-                patches/plti-envshield.patch, and patches/csoloader-envshield.patch
-                (single-directory plugin scan, 16KB ELF alignment, Android 11–18
-                Zygote hooks, plti RELRO restore, csoloader TLS key fix, atomic state.json).
+1. NyaZygisk (v2.7, 439-1bb0d70)
+   - Upstream : https://github.com/HSSkyBoy/NyaZygisk
+   - License  : GPL-3.0 (THIRD_PARTY_LICENSES/GPL-3.0.txt)
+   - Files    : module/bin/zygiskd64, module/bin/zygisk-ptrace64,
+                module/lib64/libzygisk.so, module/lib64/libsys_bridge.so
+   - Changes  : Built in GitHub Actions CI with patches/nyazygisk-envshield.patch
+                so zygiskd scans /data/adb/modules/envshield/plugins alongside
+                /data/adb/modules/ (zero symlinks, single-directory layout).
 
 2. susfs4ksu-module (v1.5.2+_R28)
    - Upstream : https://github.com/sidex15/susfs4ksu-module
@@ -60,13 +59,12 @@ in `THIRD_PARTY_LICENSES/`.
    - Files    : module/plugins/hma/*
    - Changes  : Unmodified upstream release components.
 
-8. Vector (v2.2)
+8. Vector (v2.2, ed0fe0f)
    - Upstream : https://github.com/JingMatrix/Vector
    - License  : GPL-3.0 (THIRD_PARTY_LICENSES/GPL-3.0.txt)
-   - Files    : module/plugins/vector/*
-   - Changes  : Debug symbols stripped on liboat_hook*.so; x86/x86_64 libs removed
-                from daemon.apk; Dex2OatServer module path patched for
-                single-directory layout.
+   - Files    : module/plugins/vector/* (built in GitHub Actions CI)
+   - Changes  : Uses artd/installd injection via Zygisk Next API instead of PID 1
+                dex2oat bind-mounts; EnvShield keeps its isolated daemon launcher.
 
 9. KernelSU LKM (v3.3.2, optional CI-built release artifact)
    - Upstream : https://github.com/tiann/KernelSU

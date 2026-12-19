@@ -31,7 +31,7 @@
 
   const CREDITS = [
     { name: "EnvShield",         ver: "",             author: "EnvShield",           role: "模块架构、属性修正、CLI 与 WebUI", license: "MIT" },
-    { name: "ReZygisk",          ver: "d856648",      author: "PerformanC",          role: "Zygisk 运行时",                    license: "AGPL-3.0" },
+    { name: "NyaZygisk",         ver: "v2.7",         author: "HSSkyBoy / NkBe",     role: "Zygisk + ZN API 双模运行时",       license: "GPL-3.0" },
     { name: "susfs4ksu-module",  ver: "v1.5.2+_R28",  author: "sidex15 / simonpunk", role: "SUSFS 内核态隐藏工具",             license: "AGPL-3.0" },
     { name: "NoHello",           ver: "v0.0.7",       author: "MhmRdd",              role: "进程级挂载隔离",                   license: "MIT" },
     { name: "TEESimulator",      ver: "v4.0",         author: "JingMatrix",          role: "keystore2 密钥证明代理",           license: "GPL-3.0" },
@@ -421,7 +421,7 @@
       hero.classList.add("is-warn");
       heroIcon.innerHTML = ICONS.shieldWarn;
       heroTitle.textContent = "等待重启生效";
-      heroSub.textContent = "ReZygisk 尚未加载，请重启设备";
+      heroSub.textContent = "NyaZygisk 尚未加载，请重启设备";
     }
 
     const pills = [
@@ -449,7 +449,7 @@
         <button type="button" class="btn btn-tonal" data-action="disable-conflicts">自动避让</button>
       </div>`);
     }
-    warnings.filter((w) => !w.includes("同时启用") && !w.includes("与内置 ReZygisk 冲突")).forEach((w) => {
+    warnings.filter((w) => !w.includes("同时启用") && !w.includes("与内置 NyaZygisk 冲突")).forEach((w) => {
       tasks.push(`<div class="item">
         <div class="item-main">
           <span class="lead-icon is-warn">${ICONS.warn}</span>
@@ -494,7 +494,7 @@
     const teeReady = config.ENABLE_TEESIM === "1";
     const lkm = runtime.lkm_patch || {};
     const lkmActive = Boolean(lkm.supported && lkm.enabled && lkm.hook_active);
-    const syncReady = hmaEnabled || lkmActive || (teeReady && config.AUTO_TEESIM_SCOPE === "1") || (vecReady && config.VECTOR_DEX2OAT_GUARD !== "0");
+    const syncReady = hmaEnabled || lkmActive || (teeReady && config.AUTO_TEESIM_SCOPE === "1");
     let syncSub = "已停用";
     if (syncReady) {
       if (hmaEnabled && lkmActive) syncSub = `HMA ${runtime.hma_scope_count || 0} · 内核 ${lkm.hidden_count || 0} 项`;
@@ -559,7 +559,7 @@
       body: `<div class="fold-pad">
         <div class="spec-grid">
           <div class="spec-cell">
-            <div class="spec-label">ReZygisk</div>
+            <div class="spec-label">NyaZygisk</div>
             <div class="spec-val">${esc(abiText)}</div>
           </div>
           <div class="spec-cell">
@@ -618,18 +618,18 @@
       ? `SUSFS (${runtime.susfs_version}) 生效中`
       : (runtime.nohello_effective
         ? "NoHello 进程挂载隔离中"
-        : (zOff ? "ReZygisk 已停用，未运行" : "已停用"));
+        : (zOff ? "NyaZygisk 已停用，未运行" : "已停用"));
 
     document.getElementById("protect-base").innerHTML = [
       `<div class="item">
         <div class="item-main">
           <span class="lead-icon ${config.ENABLE_ZYGISK === "1" ? "is-active" : ""}">${ICONS.layers}</span>
           <div class="copy">
-            <div class="title">ReZygisk <span class="tag ${zygiskActive ? "ok" : ""}">${esc(abiText)}</span></div>
+            <div class="title">NyaZygisk <span class="tag ${zygiskActive ? "ok" : ""}">${esc(abiText)}</span></div>
             <div class="sub">Zygisk 运行时，关闭后下方注入功能停用</div>
           </div>
         </div>
-        ${switchBtn("ENABLE_ZYGISK", config.ENABLE_ZYGISK === "1", "ReZygisk")}
+        ${switchBtn("ENABLE_ZYGISK", config.ENABLE_ZYGISK === "1", "NyaZygisk")}
       </div>`,
       `<div class="item">
         <div class="item-main">
@@ -656,12 +656,12 @@
     // Two-Target Master Switch Rows (Left -> Detail Sheet, Right -> Toggle Switch)
     const hmaOn = !zOff && config.ENABLE_HMA === "1";
     const hmaSub = zOff && config.ENABLE_HMA === "1"
-      ? "需先启用 ReZygisk"
+      ? "需先启用 NyaZygisk"
       : (!hmaOn ? "HMA-OSS · 已停用" : (runtime.hma_mode === "auto" ? `HMA-OSS · 自动覆盖 ${runtime.hma_scope_count || 0} 个` : "HMA-OSS · 手动规则"));
 
     const pifOn = !zOff && config.ENABLE_PIF === "1";
     const pifSub = zOff && config.ENABLE_PIF === "1"
-      ? "需先启用 ReZygisk"
+      ? "需先启用 NyaZygisk"
       : (!pifOn ? "已停用" : (runtime.pif_configured ? `${runtime.pif_model || "已配置"} · ${runtime.pif_patch || ""}` : "尚未获取设备指纹"));
 
     const teeOn = config.ENABLE_TEESIM === "1";
@@ -672,7 +672,7 @@
 
     const vecOn = !zOff && config.ENABLE_VECTOR === "1";
     const vecSub = zOff && config.ENABLE_VECTOR === "1"
-      ? "需先启用 ReZygisk"
+      ? "需先启用 NyaZygisk"
       : (!vecOn ? "已停用" : (runtime.vector_running ? "运行中" : "未运行"));
 
     const splitRow = (id, key, icon, iconCls, title, sub, checked, dimmed = false) => `
@@ -768,7 +768,7 @@
       `<div class="item item-col ${zOff ? "is-dimmed" : ""}">
         <div class="copy">
           <div class="title">NoHello 挂载隔离</div>
-          <div class="sub">${zOff ? "依赖 ReZygisk" : (runtime.nohello_effective ? "当前运行中" : "SUSFS 生效时自动让位")}</div>
+          <div class="sub">${zOff ? "依赖 NyaZygisk" : (runtime.nohello_effective ? "当前运行中" : "SUSFS 生效时自动让位")}</div>
         </div>
         ${segGroup("data-seg-comp", "nohello", config.ENABLE_NOHELLO, [["auto", "自动"], ["1", "启用"], ["0", "停用"]], "NoHello 策略")}
       </div>`
@@ -1015,19 +1015,12 @@
         </div>`;
     } else if (id === "vector") {
       const vecOn = config.ENABLE_ZYGISK === "1" && config.ENABLE_VECTOR === "1";
-      const d2oOn = config.VECTOR_DEX2OAT_GUARD !== "0";
-      const d2oSub = !d2oOn
-        ? "已关闭，按 Vector 默认策略对所有应用禁用内联"
-        : (runtime.dex2oat_all_apps
-          ? "检测到含自动纳入模块，当前暂不跳过内联限制"
-          : `仅对系统框架与 ${runtime.dex2oat_scope_count || 0} 个作用域应用禁用内联，其余保持原厂 ODEX`);
       titleEl.textContent = "Vector 框架";
       subEl.textContent = vecOn
         ? (runtime.vector_running ? "运行中" : "未运行")
         : "已停用";
       bodyEl.innerHTML = `
         <div class="group">
-          ${switchRow("VECTOR_DEX2OAT_GUARD", "非作用域应用纯净编译", d2oSub, d2oOn)}
           <div class="item">
             <div class="copy">
               <div class="title">独立管理应用</div>

@@ -1,6 +1,6 @@
 #!/system/bin/sh
 # EnvShield — Unified Plugin Orchestrator & Conflict Arbiter
-# Coordinates ReZygisk, NoHello <-> SUSFS arbitration, PIF, HMA-OSS, Vector, and TEESimulator.
+# Coordinates NyaZygisk (single-directory plugins/ scan), NoHello <-> SUSFS arbitration, PIF, HMA-OSS, Vector, and TEESimulator.
 
 _set_plugin_state() {
     _pdir="$MODDIR/plugins/$1"
@@ -51,10 +51,10 @@ plugins_sync_sepolicy() {
         if [ "$ENABLE_ZYGISK" = 1 ]; then
             cat <<'EOF'
 
-# ── ReZygisk & NoHello ───────────────────────────────────────────────────────
-type zygisk_file file_type
-typeattribute zygisk_file mlstrustedobject
-allow zygote zygisk_file sock_file { read write }
+# ── NyaZygisk & NoHello ──────────────────────────────────────────────────────
+allow zygote zygote_socket sock_file { read write getattr }
+allow system_server zygote_socket sock_file { read write getattr }
+allow system_server zygote unix_stream_socket connectto
 allow zygote unlabeled file { read open }
 allow zygote zygote capability sys_chroot
 allow zygote su dir search
@@ -68,11 +68,19 @@ allow zygote adb_data_file file *
 allow zygote system_file dir { open read getattr search }
 allow zygote su memfd_file { getattr read write map execute }
 allow zygote ksu memfd_file { getattr read write map execute }
-allow zygote proc file { read open }
-allow zygote nsfs file { read open }
+allow zygote proc file *
+allow zygote nsfs file *
 allow zygote zygote process execmem
+allow system_server tmpfs file { getattr read write map execute }
+allow system_server magisk memfd_file { getattr read write map execute }
+allow system_server su memfd_file { getattr read write map execute }
+allow system_server system_server_tmpfs file { getattr read write map execute }
+allow system_server system_server memfd_file { getattr read write map execute }
+allow zygote magisk lnk_file read
+allow zygote magisk memfd_file { getattr read write map execute }
 allow zygote tmpfs file *
 allow zygote appdomain_tmpfs file *
+allow init init unix_dgram_socket sendto
 EOF
             if [ "$_has_tango" = 1 ]; then
                 printf 'allow zygote system_lib_file file execmod\n'
@@ -102,7 +110,7 @@ EOF
 
 # ── Vector (LSPosed / dex2oat) ───────────────────────────────────────────────
 allow system_server system_server process execmem
-allow dex2oat dex2oat_exec file execute_no_trans
+allow dex2oat dex2oat_exec file { read open getattr execute_no_trans }
 allow dex2oat system_linker_exec file execute_no_trans
 allow shell shell dir write
 type xposed_file file_type
@@ -140,12 +148,12 @@ EOF
     fi
 }
 
-# Must run BEFORE ReZygisk starts so zygiskd loads the exact enabled plugin set
+# Must run BEFORE NyaZygisk starts so zygiskd sees the exact enabled plugin set
 plugins_sync_flags() {
     if plugins_nohello_effective; then
         _set_plugin_state nohello 1
         [ -d "$NOHELLO_DIR" ] || mkdir -p "$NOHELLO_DIR" 2>/dev/null || true
-        # ReZygisk clears ptrace msg natively; inform NoHello
+        # NyaZygisk clears ptrace msg natively; inform NoHello
         : > "$NOHELLO_DIR/no_clr_ptracemsg"
         if [ ! -f "$NOHELLO_DIR/umount" ] && [ -f "$MODDIR/plugins/nohello/umount.default" ]; then
             cp -f "$MODDIR/plugins/nohello/umount.default" "$NOHELLO_DIR/umount"
@@ -174,7 +182,15 @@ plugins_sync_flags() {
     plugins_sync_sepolicy
 }
 
-# Launch custom-compiled ReZygisk monitor in post-fs-data (ARM64)
+_plugins_nya_workdir() {
+    _nw_dir="${ENVSHIELD_NYA_WORKDIR:-/data/system_de/nyazygisk}"
+    mkdir -p "$_nw_dir" 2>/dev/null || true
+    chmod 0550 "$_nw_dir" 2>/dev/null || true
+    chown system:system "$_nw_dir" 2>/dev/null || true
+    chcon u:object_r:system_file:s0 "$_nw_dir" 2>/dev/null || true
+}
+
+# Launch patched NyaZygisk stage post-fs-data (ARM64, single-directory plugins/ scan)
 plugins_start_zygisk() {
     [ "$ENABLE_ZYGISK" = 1 ] || { log_msg ZYGISK "disabled by config"; return 0; }
     [ -x "$MODDIR/bin/zygisk-ptrace64" ] || { log_msg ZYGISK "missing bin/zygisk-ptrace64"; return 1; }
@@ -182,16 +198,20 @@ plugins_start_zygisk() {
     mkdir -p "$DATA_DIR" 2>/dev/null || true
     chmod 0755 "$DATA_DIR" 2>/dev/null || true
     chcon u:object_r:adb_data_file:s0 "$DATA_DIR" 2>/dev/null || true
-    safe_rmdir_tree "$ZYGISK_TMP" 2>/dev/null || true
-    mkdir -p "$ZYGISK_TMP" 2>/dev/null || true
-    chmod 0555 "$ZYGISK_TMP" 2>/dev/null || true
-    chcon u:object_r:system_file:s0 "$ZYGISK_TMP" 2>/dev/null || true
+    _plugins_nya_workdir
 
-    (
-        cd "$MODDIR" || exit 1
-        exec ./bin/zygisk-ptrace64 monitor
-    ) </dev/null >/dev/null 2>&1 &
-    log_msg ZYGISK "monitor started (arm64)"
+    "$MODDIR/bin/zygisk-ptrace64" stage post-fs-data "$@" </dev/null >/dev/null 2>&1 || true
+    log_msg ZYGISK "NyaZygisk post-fs-data stage executed (arm64)"
+}
+
+plugins_post_mount_zygisk() {
+    [ "$ENABLE_ZYGISK" = 1 ] && [ -x "$MODDIR/bin/zygisk-ptrace64" ] || return 0
+    "$MODDIR/bin/zygisk-ptrace64" stage post-mount "$@" </dev/null >/dev/null 2>&1 || true
+}
+
+plugins_service_zygisk() {
+    [ "$ENABLE_ZYGISK" = 1 ] && [ -x "$MODDIR/bin/zygisk-ptrace64" ] || return 0
+    "$MODDIR/bin/zygisk-ptrace64" stage service "$@" </dev/null >/dev/null 2>&1 || true
 }
 
 plugins_stop_teesim() {

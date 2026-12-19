@@ -28,7 +28,7 @@ cmd_status() {
     fi
 
     _nh="停用"
-    if [ "$ENABLE_ZYGISK" != 1 ] && [ "$ENABLE_NOHELLO" != 0 ]; then _nh="未加载（依赖 ReZygisk 未启用）"
+    if [ "$ENABLE_ZYGISK" != 1 ] && [ "$ENABLE_NOHELLO" != 0 ]; then _nh="未加载（依赖 NyaZygisk 未启用）"
     elif [ "$_nh_eff" = 1 ]; then _nh="运行中 (配置=$ENABLE_NOHELLO)"
     elif [ "$ENABLE_NOHELLO" = "auto" ] && [ "$_sus_active" = 1 ]; then _nh="自动让位 SUSFS"
     fi
@@ -41,7 +41,7 @@ cmd_status() {
 
     _pf="停用"
     if [ "$ENABLE_PIF" = 1 ]; then
-        if [ "$ENABLE_ZYGISK" != 1 ]; then _pf="未加载（依赖 ReZygisk 未启用）"
+        if [ "$ENABLE_ZYGISK" != 1 ]; then _pf="未加载（依赖 NyaZygisk 未启用）"
         elif [ "$_pif_configured" = 1 ]; then _pf="已启用 · ${_pif_model:-指纹已配置}${_pif_patch:+ ($_pif_patch)}"
         else _pf="已启用 · 未拉取指纹（执行 envctl pif-fetch）"
         fi
@@ -49,7 +49,7 @@ cmd_status() {
 
     _hm="停用"
     if [ "$ENABLE_HMA" = 1 ]; then
-        if [ "$ENABLE_ZYGISK" != 1 ]; then _hm="未加载（依赖 ReZygisk 未启用）"
+        if [ "$ENABLE_ZYGISK" != 1 ]; then _hm="未加载（依赖 NyaZygisk 未启用）"
         elif [ "$_hma_run" = 1 ]; then _hm="运行中 (system_server 已注入)"
         elif [ "$_hma_wm" = 2 ]; then _hm="冲突已跳过"
         else _hm="未注入 system_server（请重启）"
@@ -61,16 +61,9 @@ cmd_status() {
 
     _vc="停用"
     if [ "$ENABLE_VECTOR" = 1 ]; then
-        if [ "$ENABLE_ZYGISK" != 1 ]; then _vc="未加载（依赖 ReZygisk 未启用）"
+        if [ "$ENABLE_ZYGISK" != 1 ]; then _vc="未加载（依赖 NyaZygisk 未启用）"
         elif [ "$_vec_run" = 1 ]; then _vc="运行中"
         else _vc="已启用（守护未运行）"
-        fi
-        if [ "$ENABLE_ZYGISK" = 1 ] && [ "${VECTOR_DEX2OAT_GUARD:-1}" = 1 ]; then
-            if [ "${_d2o_all:-0}" = 1 ]; then
-                _vc="$_vc · 纯净编译回退（全量作用域）"
-            else
-                _vc="$_vc · 纯净编译 (${_d2o_scnt:-0} 作用域)"
-            fi
         fi
     fi
 
@@ -85,7 +78,7 @@ cmd_status() {
     echo "SELinux     : $_sel"
     echo "ADB 调试    : $_adb_txt"
     echo "场景方案    : $_preset"
-    echo "ReZygisk    : $([ "$ENABLE_ZYGISK" = 1 ] && echo "已启用 (注入状态: $_zt)" || echo "停用")"
+    echo "NyaZygisk    : $([ "$ENABLE_ZYGISK" = 1 ] && echo "已启用 (注入状态: $_zt)" || echo "停用")"
     echo "SUSFS       : $_sus"
     echo "NoHello     : $_nh"
     echo "属性加固    : $([ "$ENABLE_PROPS" = 1 ] && echo "已启用 (vb=${_prop_vb_state:-?}, state=${_prop_vb_lock:-?})" || echo "停用")"
@@ -140,21 +133,6 @@ cmd_hma_sync() {
             . "$MODDIR/scripts/plugins.sh"
             plugins_reload_daemons
             _hs_add "密钥证明范围（已重载）"
-        fi
-    fi
-
-    # 4. Vector dex2oat scope guard + tainted non-scoped ODEX cleanup
-    if [ "$ENABLE_ZYGISK" = 1 ] && [ "$ENABLE_VECTOR" = 1 ]; then
-        auto_dex2oat_sync || true
-        if [ "${VECTOR_DEX2OAT_GUARD:-1}" = 1 ]; then
-            auto_dex2oat_clean || true
-            if [ "${_DEX2OAT_CLEANED_CNT:-0}" -gt 0 ]; then
-                _hs_add "纯净编译（清理 ${_DEX2OAT_CLEANED_CNT} 个残留 ODEX）"
-            elif [ "${_DEX2OAT_ALL_APPS:-0}" = 1 ]; then
-                _hs_add "纯净编译（全量作用域回退）"
-            elif [ "${_DEX2OAT_SYNCED:-0}" = 1 ]; then
-                _hs_add "纯净编译（${_DEX2OAT_SCOPE_CNT} 个作用域）"
-            fi
         fi
     fi
 
@@ -446,7 +424,7 @@ cmd_disable_conflicts() {
         elif [ "$_CONF_YIELDED" -gt 0 ]; then
             _ok_reply "已保留外部模块，自动关闭 ${_CONF_YIELDED} 项冲突内置组件（重启后生效）" fast
         else
-            _ok_reply "已停用 ${_CONF_DISABLED_EXT} 个外部 Zygisk，由内置 ReZygisk 接管（重启后生效）" fast
+            _ok_reply "已停用 ${_CONF_DISABLED_EXT} 个外部 Zygisk，由内置 NyaZygisk 接管（重启后生效）" fast
         fi
     else
         _ok_reply "未发现需要处理的模块冲突" fast

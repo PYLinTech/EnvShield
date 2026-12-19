@@ -1,10 +1,10 @@
 # EnvShield — Unified Deduplicated SELinux Policy
-# Combines ReZygisk, NoHello, TEESimulator, Vector (LSPosed), and SUSFS rules.
+# Combines NyaZygisk, NoHello, TEESimulator, Vector (PR #1041 / ZN API), and SUSFS rules.
 
-# ── ReZygisk & NoHello ───────────────────────────────────────────────────────
-type zygisk_file file_type
-typeattribute zygisk_file mlstrustedobject
-allow zygote zygisk_file sock_file { read write }
+# ── NyaZygisk & NoHello ──────────────────────────────────────────────────────
+allow zygote zygote_socket sock_file { read write getattr }
+allow system_server zygote_socket sock_file { read write getattr }
+allow system_server zygote unix_stream_socket connectto
 
 allow zygote unlabeled file { read open }
 allow zygote zygote capability sys_chroot
@@ -21,13 +21,21 @@ allow zygote adb_data_file file *
 allow zygote system_file dir { open read getattr search }
 allow zygote su memfd_file { getattr read write map execute }
 allow zygote ksu memfd_file { getattr read write map execute }
-allow zygote proc file { read open }
-allow zygote nsfs file { read open }
+allow zygote proc file *
+allow zygote nsfs file *
 allow zygote zygote process execmem
 allow system_server adb_data_file dir { open read getattr search }
 allow system_server adb_data_file file { open read getattr map }
+allow system_server tmpfs file { getattr read write map execute }
+allow system_server magisk memfd_file { getattr read write map execute }
+allow system_server su memfd_file { getattr read write map execute }
+allow system_server system_server_tmpfs file { getattr read write map execute }
+allow system_server system_server memfd_file { getattr read write map execute }
+allow zygote magisk lnk_file read
+allow zygote magisk memfd_file { getattr read write map execute }
 allow zygote tmpfs file *
 allow zygote appdomain_tmpfs file *
+allow init init unix_dgram_socket sendto
 
 # ── TEESimulator (keystore2 Binder Hook) ─────────────────────────────────────
 allow keystore self unix_stream_socket { create bind listen accept getopt setopt read write shutdown }
@@ -36,9 +44,9 @@ allow ksu keystore unix_stream_socket connectto
 allow crash_dump keystore process *
 allow keystore adb_data_file file *
 
-# ── Vector (LSPosed / dex2oat) ───────────────────────────────────────────────
+# ── Vector (LSPosed / artd injection via ZN API) ─────────────────────────────
 allow system_server system_server process execmem
-allow dex2oat dex2oat_exec file execute_no_trans
+allow dex2oat dex2oat_exec file { read open getattr execute_no_trans }
 allow dex2oat system_linker_exec file execute_no_trans
 allow shell shell dir write
 

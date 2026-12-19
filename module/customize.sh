@@ -52,15 +52,10 @@ fi
 
 # 2. Prune 32-bit binaries automatically on 64-bit-only devices
 if [ -z "$(getprop ro.product.cpu.abilist32 2>/dev/null)" ]; then
-    rm -f "$MODPATH/lib"/*.so \
-          "$MODPATH/bin/zygiskd32" "$MODPATH/bin/zygisk-ptrace32" \
-          "$MODPATH/plugins/nohello/zygisk/armeabi-v7a.so" \
+    rm -f "$MODPATH/plugins/nohello/zygisk/armeabi-v7a.so" \
           "$MODPATH/plugins/pif/zygisk/armeabi-v7a.so" \
           "$MODPATH/plugins/hma/zygisk/armeabi-v7a.so" \
-          "$MODPATH/plugins/vector/zygisk/armeabi-v7a.so" \
-          "$MODPATH/plugins/vector/bin/dex2oat32" \
-          "$MODPATH/plugins/vector/bin/liboat_hook32.so"
-    rmdir "$MODPATH/lib" 2>/dev/null || true
+          "$MODPATH/plugins/vector/zygisk/armeabi-v7a.so"
     _ok "纯 64 位设备，已精简 32 位库"
 else
     _ok "64/32 位兼容模式"
@@ -96,6 +91,13 @@ if [ -d "$MODPATH/plugins/vector" ]; then
         _ok "Vector 路径已随机化"
     fi
 fi
+
+
+_NYA_WORKDIR="/data/system_de/nyazygisk"
+mkdir -p "$_NYA_WORKDIR" 2>/dev/null || true
+chmod 0550 "$_NYA_WORKDIR" 2>/dev/null || true
+chown system:system "$_NYA_WORKDIR" 2>/dev/null || true
+chcon u:object_r:system_file:s0 "$_NYA_WORKDIR" 2>/dev/null || true
 
 set_perm_recursive "$MODPATH" 0 0 0755 0644
 for _exe in \

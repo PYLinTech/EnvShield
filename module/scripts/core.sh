@@ -13,7 +13,6 @@ DATA_DIR="/data/adb/envshield"
 CFG_FILE="$DATA_DIR/config.env"
 CFG_LOCK="$DATA_DIR/.cfg.lock"
 LOG_FILE="$DATA_DIR/envshield.log"
-ZYGISK_TMP="$DATA_DIR/zygisk"
 PIF_DIR="$DATA_DIR/pif"
 SUSFS_DIR="$DATA_DIR/susfs"
 NOHELLO_DIR="/data/adb/nohello"
@@ -40,8 +39,6 @@ SUSFS_BIN="$MODDIR/bin/ksu_susfs"
 [ -x /data/adb/ksu/bin/ksu_susfs ] && SUSFS_BIN="/data/adb/ksu/bin/ksu_susfs"
 
 UIDCTL_BIN="${ENVSHIELD_UIDCTL_BIN:-$MODDIR/bin/ksu-uidctl}"
-DEX2OAT_CTL_BIN="${ENVSHIELD_DEX2OAT_CTL_BIN:-$MODDIR/bin/dex2oat-ctl}"
-VECTOR_DB_FILE="${ENVSHIELD_VECTOR_DB:-/data/adb/lspd/config/modules_config.db}"
 LKM_DIR="${ENVSHIELD_LKM_DIR:-$MODDIR/lkm}"
 
 _CR=$(printf '\r')
@@ -116,12 +113,15 @@ json_esc() {
             _je_val=$(printf '%s' "$_je_val" | awk '
                 BEGIN { ORS="" }
                 {
-                    gsub(/\\/, "\\\\")
-                    gsub(/"/, "\\\"")
-                    gsub(/\r/, "")
-                    gsub(/\t/, "\\t")
                     if (NR > 1) printf "\\n"
-                    printf "%s", $0
+                    for (i = 1; i <= length($0); i++) {
+                        c = substr($0, i, 1)
+                        if (c == "\\") printf "\\\\"
+                        else if (c == "\"") printf "\\\""
+                        else if (c == "\r") continue
+                        else if (c == "\t") printf "\\t"
+                        else printf "%s", c
+                    }
                 }
             ')
             ;;
@@ -152,7 +152,7 @@ cfg_is_key() {
     case "$1" in
         ENABLE_ZYGISK|ENABLE_SUSFS|ENABLE_NOHELLO|ENABLE_PROPS|\
         ENABLE_TEESIM|ENABLE_PIF|ENABLE_HMA|ENABLE_VECTOR|\
-        AUTO_HMA_CONFIG|AUTO_PIF_FETCH|AUTO_TEESIM_SCOPE|ENABLE_LKM_UID_HIDE|VECTOR_DEX2OAT_GUARD|\
+        AUTO_HMA_CONFIG|AUTO_PIF_FETCH|AUTO_TEESIM_SCOPE|ENABLE_LKM_UID_HIDE|\
         SUSFS_HIDE_MOUNTS|SUSFS_TRY_UMOUNT|SUSFS_HIDE_LOOPS|\
         SUSFS_AVC_SPOOF|SUSFS_SPOOF_CMDLINE|SUSFS_SPOOF_UNAME|SUSFS_UNAME_RELEASE|SUSFS_UNAME_VERSION|\
         PROPS_DEL_VERITY_ERR|PROPS_HIDE_SELINUX_PERMISSIVE)
@@ -187,7 +187,6 @@ _cfg_defaults() {
     AUTO_PIF_FETCH=1
     AUTO_TEESIM_SCOPE=1
     ENABLE_LKM_UID_HIDE=1
-    VECTOR_DEX2OAT_GUARD=1
 
     SUSFS_HIDE_MOUNTS=1
     SUSFS_TRY_UMOUNT=1
@@ -257,7 +256,6 @@ AUTO_HMA_CONFIG=1
 AUTO_PIF_FETCH=1
 AUTO_TEESIM_SCOPE=1
 ENABLE_LKM_UID_HIDE=1
-VECTOR_DEX2OAT_GUARD=1
 
 # SUSFS (only active when running on a SUSFS-patched kernel)
 SUSFS_HIDE_MOUNTS=1
@@ -293,7 +291,6 @@ cfg_migrate() {
         "AUTO_PIF_FETCH=1" \
         "AUTO_TEESIM_SCOPE=1" \
         "ENABLE_LKM_UID_HIDE=1" \
-        "VECTOR_DEX2OAT_GUARD=1" \
         "SUSFS_SPOOF_CMDLINE=1" \
         "SUSFS_SPOOF_UNAME=auto"; do
         _mk=${_pair%%=*}
@@ -460,30 +457,38 @@ probe_sys_props() {
     fi
 }
 
-# Single-pass zero-fork reader for ReZygisk state.json:
+# Zero-fork runtime status reader for NyaZygisk (/data/system_de/nyazygisk/module.prop)
 # zygisk_state_read <out_tag_var> [out_modules_json_var]
 zygisk_state_read() {
     _zsr_tag="off"
     _zsr_mods="[]"
-    if [ -r "$ZYGISK_TMP/state.json" ]; then
-        _z64=0; _z32=0
-        while IFS= read -r _zl || [ -n "$_zl" ]; do
-            case "$_zl" in
-                *'"64": 1'*) _z64=1 ;;
-                *'"32": 1'*) _z32=1 ;;
-                *'"modules": ['*']'*)
-                    _tmp=${_zl#*'"modules": '}
-                    _tmp=${_tmp%"$_CR"}
-                    _tmp=${_tmp%"${_tmp##*[! 	]}"}
-                    _tmp=${_tmp%,}
-                    _tmp=${_tmp%"${_tmp##*[! 	]}"}
-                    case "$_tmp" in '['*']') _zsr_mods=$_tmp ;; esac ;;
-            esac
-        done < "$ZYGISK_TMP/state.json"
-        if [ "$_z64" = 1 ] && [ "$_z32" = 1 ]; then _zsr_tag="64/32"
-        elif [ "$_z64" = 1 ]; then _zsr_tag="64"
-        elif [ "$_z32" = 1 ]; then _zsr_tag="32"
-        else _zsr_tag="init"
+    _nya_wd="${ENVSHIELD_NYA_WORKDIR:-/data/system_de/nyazygisk}"
+    if [ "${ENABLE_ZYGISK:-1}" = 1 ]; then
+        _nya_ms=""
+        if [ -r "$_nya_wd/module.prop" ]; then
+            while IFS= read -r _nl || [ -n "$_nl" ]; do
+                case "$_nl" in
+                    monitor_status=*) _nya_ms=${_nl#monitor_status=}; _nya_ms=${_nya_ms%"$_CR"}; break ;;
+                esac
+            done < "$_nya_wd/module.prop"
+        fi
+        case "$_nya_ms" in
+            agent|tracing) _zsr_tag="64" ;;
+            stopped|exited) _zsr_tag="off" ;;
+            *)
+                if [ -S "$_nya_wd/cp64.sock" ] || [ -e "$_nya_wd/init_monitor" ] || [ -e "$_nya_wd/init_monitor.lock" ] || \
+                   pgrep -f "zygiskd64|zygisk-ptrace64" >/dev/null 2>&1; then
+                    _zsr_tag="64"
+                fi ;;
+        esac
+        if [ "$_zsr_tag" = "64" ]; then
+            _zm_list=""
+            for _nm in nohello pif hma vector; do
+                if [ -d "$MODDIR/plugins/$_nm" ] && [ ! -f "$MODDIR/plugins/$_nm/disable" ] && [ ! -f "$MODDIR/plugins/$_nm/remove" ]; then
+                    if [ -n "$_zm_list" ]; then _zm_list="${_zm_list}, \"${_nm}\""; else _zm_list="\"${_nm}\""; fi
+                fi
+            done
+            _zsr_mods="[${_zm_list}]"
         fi
     fi
     eval "$1=\"\$_zsr_tag\""
@@ -496,8 +501,8 @@ zygisk_state_read() {
 #   keep the external module intact and automatically yield (disable) EnvShield's
 #   matching built-in component, logging every adjustment to both install output
 #   and $LOG_FILE.
-# - External Zygisk runtime modules (Zygisk Next / ReZygisk / NeoZygisk):
-#   when built-in ReZygisk is enabled, disable the external Zygisk module (touch
+# - External Zygisk runtime modules (Zygisk Next / NyaZygisk / NeoZygisk):
+#   when built-in NyaZygisk is enabled, disable the external Zygisk module (touch
 #   `disable`, never delete files) because external Zygisk runtimes cannot load
 #   EnvShield's internal `plugins/` directory.
 
@@ -513,8 +518,8 @@ conflict_classify() {
         *addon*|*webui*|*helper*|*updater*|*manager*|*companion*|*keybox*) return 1 ;;
     esac
     case "$_cc_id" in
-        rezygisk|rezygisk_*|rezygisk-*|zygisksu|zygisksu_*|zygisk_next|zygisknext|zygisk-next|neozygisk|neozygisk_*|zygisk_builtin|magisk_zygisk)
-            _cc_cat="zygisk"; _cc_key="ENABLE_ZYGISK"; _cc_comp="ReZygisk"; _cc_mode="take_over" ;;
+        rezygisk|rezygisk_*|rezygisk-*|zygisksu|zygisksu_*|zygisk_next|zygisknext|zygisk-next|neozygisk|neozygisk_*|nyazygisk|nyazygisk_*|nyazygisk-*|krizygisk|krizygisk_*|yukizygisk|yukizygisk_*|znnext|znnext_*|zygisk_builtin|magisk_zygisk)
+            _cc_cat="zygisk"; _cc_key="ENABLE_ZYGISK"; _cc_comp="NyaZygisk"; _cc_mode="take_over" ;;
         susfs4ksu|susfs4ksu_*|susfs4ksu-*|ksu_susfs|susfs)
             _cc_cat="susfs"; _cc_key="ENABLE_SUSFS"; _cc_comp="SUSFS"; _cc_mode="yield" ;;
         zygisk_nohello|nohello|treat_wheel|treatwheel|zygisk-assistant|zygisk_assistant|zygisk_shamiko|shamiko|zygisk_zn_magiskhide|zn-magiskhide|zn_magiskhide|zn_magisk_hide)
@@ -677,7 +682,7 @@ ksu_update_desc() {
     if [ "$ENABLE_ZYGISK" = 1 ]; then
         _zt=""
         zygisk_state_read _zt
-        _add "ReZygisk(${_zt})"
+        _add "NyaZygisk(${_zt})"
     fi
 
     if [ -f "$DATA_DIR/.susfs_active" ]; then

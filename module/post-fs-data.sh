@@ -1,6 +1,6 @@
 #!/system/bin/sh
 # EnvShield — KernelSU post-fs-data stage
-# Strict boot order: SUSFS probe/rules -> plugin flag arbitration -> early props -> ReZygisk monitor.
+# Strict boot order: SUSFS probe/rules -> plugin flags -> early props -> NyaZygisk stage.
 
 MODDIR=${0%/*}
 export MODDIR
@@ -21,4 +21,4 @@ susfs_post_fs_data
 plugins_sync_flags
 auto_hma_sync
 props_early
-plugins_start_zygisk
+plugins_start_zygisk "$@"

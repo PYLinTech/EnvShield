@@ -1,12 +1,13 @@
 #!/system/bin/sh
-# EnvShield — KernelSU post-mount stage
-# Applies SUSFS post-mount rules (instant no-op on non-SUSFS kernels).
+# EnvShield — KernelSU post-mount stage (SUSFS + NyaZygisk)
 
 MODDIR=${0%/*}
 export MODDIR
 
 . "$MODDIR/scripts/core.sh"
 . "$MODDIR/scripts/susfs.sh"
+. "$MODDIR/scripts/plugins.sh"
 
 cfg_load
 susfs_post_mount
+plugins_post_mount_zygisk "$@"

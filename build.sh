@@ -26,7 +26,6 @@ for req in \
     module/sepolicy.rule \
     module/bin/envctl \
     module/bin/ksu-uidctl \
-    module/bin/dex2oat-ctl \
     module/scripts/core.sh \
     module/scripts/admin.sh \
     module/scripts/auto.sh \
@@ -37,7 +36,9 @@ for req in \
     module/webroot/app.js \
     module/bin/zygiskd64 \
     module/bin/zygisk-ptrace64 \
+    module/post-mount.sh \
     module/lib64/libzygisk.so \
+    module/lib64/libsys_bridge.so \
     module/bin/ksu_susfs \
     module/plugins/nohello/module.prop \
     module/plugins/nohello/umount.default \
@@ -54,8 +55,6 @@ for req in \
     module/plugins/vector/zygisk/arm64-v8a.so \
     module/plugins/vector/daemon.apk \
     module/plugins/vector/framework/vector.dex \
-    module/plugins/vector/bin/dex2oat64 \
-    module/plugins/vector/bin/liboat_hook64.so \
     module/plugins/teesim/daemon \
     module/plugins/teesim/config.default.json \
     module/plugins/teesim/arm64-v8a/inject \
@@ -91,9 +90,9 @@ rm -f "$OUT_ZIP" "${OUT_ZIP}.sha256"
         ./plugins/teesim/daemon \
         ./plugins/teesim/arm64-v8a/inject \
         ./plugins/vector/daemon \
-        ./plugins/vector/cli \
-        ./plugins/vector/bin/dex2oat32 \
-        ./plugins/vector/bin/dex2oat64
+        ./plugins/vector/cli
+    [ -f ./plugins/vector/bin/dex2oat32 ] && chmod 0755 ./plugins/vector/bin/dex2oat32
+    [ -f ./plugins/vector/bin/dex2oat64 ] && chmod 0755 ./plugins/vector/bin/dex2oat64
     zip -r9X "$OUT_ZIP" . -x "*.DS_Store" -x "__MACOSX/*" >/dev/null
 )
 
