@@ -175,11 +175,14 @@ static int query_vector_db(const char *db_path, scope_result_t *res) {
     if (!tmp_base || access(tmp_base, W_OK) != 0) {
         tmp_base = (access("/data/adb/envshield", W_OK) == 0) ? "/data/adb/envshield" : "/tmp";
     }
-    char tmp_db[512], tmp_wal[520], tmp_shm[520], src_wal[520];
-    snprintf(tmp_db, sizeof(tmp_db), "%s/.es_vscope_%d.db", tmp_base, (int)getpid());
-    snprintf(tmp_wal, sizeof(tmp_wal), "%s-wal", tmp_db);
-    snprintf(tmp_shm, sizeof(tmp_shm), "%s-shm", tmp_db);
-    snprintf(src_wal, sizeof(src_wal), "%s-wal", db_path);
+    char tmp_db[512], tmp_wal[544], tmp_shm[544], src_wal[544];
+    if (snprintf(tmp_db, sizeof(tmp_db), "%s/.es_vscope_%d.db", tmp_base, (int)getpid()) >= (int)sizeof(tmp_db) ||
+        snprintf(tmp_wal, sizeof(tmp_wal), "%s-wal", tmp_db) >= (int)sizeof(tmp_wal) ||
+        snprintf(tmp_shm, sizeof(tmp_shm), "%s-shm", tmp_db) >= (int)sizeof(tmp_shm) ||
+        snprintf(src_wal, sizeof(src_wal), "%s-wal", db_path) >= (int)sizeof(src_wal)) {
+        dlclose(lib);
+        return -1;
+    }
 
     int use_copy = 0;
     const char *open_target = db_path;
@@ -359,8 +362,9 @@ static int odex_is_tainted(const char *odex_path, uint8_t *buf) {
 }
 
 static int scan_pkg_dir_tainted(const char *pkg_dir, uint8_t *buf) {
-    char oat_dir[512];
-    snprintf(oat_dir, sizeof(oat_dir), "%s/oat", pkg_dir);
+    char oat_dir[1024];
+    int n = snprintf(oat_dir, sizeof(oat_dir), "%s/oat", pkg_dir);
+    if (n < 0 || (size_t)n >= sizeof(oat_dir)) return 0;
     DIR *od = opendir(oat_dir);
     if (!od) return 0;
 
@@ -368,16 +372,18 @@ static int scan_pkg_dir_tainted(const char *pkg_dir, uint8_t *buf) {
     struct dirent *arch_ent;
     while (!tainted && (arch_ent = readdir(od)) != NULL) {
         if (arch_ent->d_name[0] == '.') continue;
-        char arch_dir[640];
-        snprintf(arch_dir, sizeof(arch_dir), "%s/%s", oat_dir, arch_ent->d_name);
+        char arch_dir[1300];
+        n = snprintf(arch_dir, sizeof(arch_dir), "%s/%s", oat_dir, arch_ent->d_name);
+        if (n < 0 || (size_t)n >= sizeof(arch_dir)) continue;
         DIR *ad = opendir(arch_dir);
         if (!ad) continue;
         struct dirent *fe;
         while ((fe = readdir(ad)) != NULL) {
             size_t nlen = strlen(fe->d_name);
             if (nlen <= 5u || strcmp(fe->d_name + nlen - 5u, ".odex") != 0) continue;
-            char fpath[768];
-            snprintf(fpath, sizeof(fpath), "%s/%s", arch_dir, fe->d_name);
+            char fpath[1600];
+            n = snprintf(fpath, sizeof(fpath), "%s/%s", arch_dir, fe->d_name);
+            if (n < 0 || (size_t)n >= sizeof(fpath)) continue;
             if (odex_is_tainted(fpath, buf)) {
                 tainted = 1;
                 break;
@@ -427,7 +433,8 @@ static int cmd_scan_tainted(const char *bin_path, const char *data_app_dir) {
     while ((e = readdir(root)) != NULL) {
         if (e->d_name[0] == '.') continue;
         char sub[512];
-        snprintf(sub, sizeof(sub), "%s/%s", data_app_dir, e->d_name);
+        int sn = snprintf(sub, sizeof(sub), "%s/%s", data_app_dir, e->d_name);
+        if (sn < 0 || (size_t)sn >= sizeof(sub)) continue;
 
         if (e->d_name[0] == '~' && e->d_name[1] == '~') {
             DIR *rd = opendir(sub);
@@ -435,8 +442,9 @@ static int cmd_scan_tainted(const char *bin_path, const char *data_app_dir) {
             struct dirent *pe;
             while ((pe = readdir(rd)) != NULL) {
                 if (pe->d_name[0] == '.') continue;
-                char pdir[640];
-                snprintf(pdir, sizeof(pdir), "%s/%s", sub, pe->d_name);
+                char pdir[800];
+                int pn = snprintf(pdir, sizeof(pdir), "%s/%s", sub, pe->d_name);
+                if (pn < 0 || (size_t)pn >= sizeof(pdir)) continue;
                 check_app_entry(pdir, pe->d_name, &cfg, buf);
             }
             closedir(rd);
